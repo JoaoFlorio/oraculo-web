@@ -1469,6 +1469,7 @@ function ProdutoDetalhe({produto,realDre,adsReal,costs,imposto,hide,onClose,ajus
     ajustes:ajustesDoProduto(ajustes,produto.sku,from,to),
   })
   const units=p?.units||0
+  const unEst=Math.min(Number(p?.unTaxaEstimada)||0, units)   // 26/11: un. com tarifa estimada (Amazon ainda não cobrou)
   const semPreco=p?.unitsSemPreco||0
   const semAds=M.ads===null
   const temCusto=M.temCusto
@@ -1629,7 +1630,12 @@ function ProdutoDetalhe({produto,realDre,adsReal,costs,imposto,hide,onClose,ajus
                  nota={`ISENTA pela promoção da sua conta — a tarifa padrão seria ${brl2(p.tarifaPadrao.comissao)} (${brl2(p.tarifaPadrao.comissaoUn)}/un). Quando a promoção acabar, ela entra na sua margem.`}/>
           ) : (
             <Row label="Comissão Amazon" val={M.comissao} sign="-" color={t.red} hide={hide}
-                 nota={M.feeMedido?undefined:'a Amazon não devolveu a tarifa deste produto agora'}/>
+                 nota={!M.feeMedido?'a Amazon não devolveu a tarifa deste produto agora'
+                   /* 26/11 (caso da bolsa pet: desconto na taxa de referência, 12% → 7%): pedido que a Amazon ainda não
+                      cobrou entra pela tarifa PADRÃO — desconto/promoção de comissão só vem na cobrança real. Dizer isso
+                      aqui evita o "o Oráculo não considera o desconto". */
+                   :unEst>0?`${unEst>=units?'':`${unEst} de ${units} un. `}pela tarifa padrão da Amazon — ${unEst===1?'ela ainda não cobrou esta venda':'ela ainda não cobrou essas vendas'} (pagamento a liberar). Desconto de comissão, se houver, entra sozinho quando ela cobrar.`
+                   :undefined}/>
           )}
           {M.fba===0&&M.feeMedido&&(p?.tarifaPadrao?.fba||0)>0.005 ? (
             <Row label="Taxa FBA" val={0} color={t.grn} hide={hide}
