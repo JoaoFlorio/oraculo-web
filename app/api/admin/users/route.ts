@@ -26,8 +26,10 @@ async function postLevel(req: NextRequest): Promise<'internal' | 'admin' | 'rest
   if (s.role === 'staff' || s.role === 'support') return 'restrito'
   return null
 }
-// Planos que staff/support podem dar na CRIAÇÃO. Vitalício (e qualquer outro) = só admin.
+// Planos que staff/support podem dar na CRIAÇÃO. 01/12 (João): o SUPORTE (Marli) também dá VITALÍCIO — na criação e
+// passando cliente existente pro vitalício (PATCH). Staff segue sem vitalício. Todo vitalício do suporte avisa o João.
 const PLANOS_RESTRITO = new Set(['monthly', 'biannual', 'annual'])
+const PLANOS_SUPORTE = new Set(['monthly', 'biannual', 'annual', 'lifetime'])
 // 28/10 (varredura): nome/e-mail entravam crus no HTML do e-mail de acesso — staff/support montava link falso
 // ("<a href=…>Ative aqui</a>") saindo de noreply@oraculojf.com.br.
 const escHtml = (t: string) => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c])
@@ -69,15 +71,16 @@ function calcExpiry(plan: string, base?: Date | null): Date | null {
 }
 /** 06/10: espelha na LICENÇA da extensão o que o admin mudou na conta (plano/validade/ativo) — antes o PATCH só mexia
  *  na conta web e a extensão seguia com a validade antiga (ou funcionando depois do bloqueio). Best-effort. */
-async function sincronizarLicenca(email: string, plan: string, expiresAt: Date | null, active: boolean, converter = false): Promise<boolean> {
-  return (await sincronizarLicencaComChave(email, plan, expiresAt, active, converter)).ok
+async function sincronizarLicenca(email: string, plan: string, expiresAt: Date | null, active: boolean, converter = false, por?: string): Promise<boolean> {
+  return (await sincronizarLicencaComChave(email, plan, expiresAt, active, converter, por)).ok
 }
-async function sincronizarLicencaComChave(email: string, plan: string, expiresAt: Date | null, active: boolean, converter = false): Promise<{ ok: boolean; key: string | null }> {
+// `por` (01/12): quem do SUPORTE deu o vitalício — o backend grava na auditoria e avisa o João por push.
+async function sincronizarLicencaComChave(email: string, plan: string, expiresAt: Date | null, active: boolean, converter = false, por?: string): Promise<{ ok: boolean; key: string | null }> {
   try {
     const r = await fetch(`${BACKEND_URL}/api/license/admin-sync`, {
       method: 'POST', signal: AbortSignal.timeout(15_000),
       headers: { 'Content-Type': 'application/json', 'x-internal-key': process.env.INTERNAL_KEY || '' },
-      body: JSON.stringify({ email: email.toLowerCase(), plan, expiresAt: plan === 'lifetime' ? null : expiresAt ? expiresAt.toISOString() : null, active, converter }),
+      body: JSON.stringify({ email: email.toLowerCase(), plan, expiresAt: plan === 'lifetime' ? null : expiresAt ? expiresAt.toISOString() : null, active, converter, ...(por ? { por } : {}) }),
     })
     const d = r.ok ? await r.json().catch(() => ({})) : {}
     return { ok: r.ok, key: typeof d?.key === 'string' ? d.key : null }
@@ -202,9 +205,11 @@ export async function POST(req: NextRequest) {
 
   const phoneVal = phone ? String(phone).trim() : null
   const targetPlan = plan || 'monthly'
-  // 05/10 (pentest): staff/support só escolhem plano da lista fechada — vitalício é do admin.
-  if (restrito && !PLANOS_RESTRITO.has(targetPlan))
-    return NextResponse.json({ error: 'Plano não permitido — vitalício só o admin libera.' }, { status: 400 })
+  // 05/10 (pentest): staff/support só escolhem plano da lista fechada. 01/12: o suporte pode vitalício; staff não.
+  const quemRestrito = restrito ? await getSession() : null
+  const ehSuporte = quemRestrito?.role === 'support'
+  if (restrito && !(ehSuporte ? PLANOS_SUPORTE : PLANOS_RESTRITO).has(targetPlan))
+    return NextResponse.json({ error: 'Plano não permitido — vitalício só o admin ou o suporte libera.' }, { status: 400 })
   const exists     = await prisma.user.findUnique({ where: { email: email.toLowerCase() } })
   // 05/10 (pentest): staff/support NÃO alteram conta existente (plano, dias, reativação) — isso é
   // o PATCH, admin-only. Antes o POST virava o atalho: vitalício + active=true desfazia reembolso.
@@ -254,6 +259,8 @@ export async function POST(req: NextRequest) {
 
   // Gera licença no backend (só se não vier uma pronta)
   const licKey = skipLicense ? (providedKey || null) : await createBackendLicense(email, targetPlan)
+  // 01/12: vitalício criado pelo SUPORTE → rastro + push pro João (a licença já existe; o sync só confirma e avisa)
+  if (ehSuporte && targetPlan === 'lifetime') void sincronizarLicenca(user.email, 'lifetime', null, true, false, quemRestrito?.email || 'suporte')
 
   // ⭐ ENVIA O E-MAIL DE ACESSO NA HORA (João, 06/08): antes o "Criar acesso" NÃO
   // mandava e-mail — tinha que clicar em "Reenviar". Agora sai automático na
@@ -280,8 +287,17 @@ export async function POST(req: NextRequest) {
 
 // PATCH /api/admin/users → muda plano e/ou ativa/desativa a conta
 export async function PATCH(req: NextRequest) {
-  if (!(await checkAdmin(req))) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 })
+  // 01/12 (João): além do admin, o SUPORTE (Marli) pode passar CLIENTE ATIVO para o VITALÍCIO — só isso (nada de
+  // desativar, reativar ou outro plano). Conta bloqueada (reembolso/cancelamento) continua só com o admin.
+  let porSuporte: string | null = null
+  if (!(await checkAdmin(req))) {
+    const s = await getSession()
+    if (!s || s.role !== 'support') return NextResponse.json({ error: 'Não autorizado' }, { status: 401 })
+    porSuporte = s.email
+  }
   const { email, plan, active } = await req.json()
+  if (porSuporte && (plan !== 'lifetime' || active !== undefined))
+    return NextResponse.json({ error: 'O suporte só pode passar o cliente para o vitalício.' }, { status: 403 })
   if (!email) return NextResponse.json({ error: 'email obrigatório' }, { status: 400 })
   if (!plan && typeof active !== 'boolean')
     return NextResponse.json({ error: 'informe plan ou active' }, { status: 400 })
@@ -291,6 +307,13 @@ export async function PATCH(req: NextRequest) {
 
   // Trava anti-tiro-no-pé: desativar um admin fecha a porta do próprio painel, e
   // aí não sobra caminho de volta a não ser mexer no banco na mão.
+  if (porSuporte) {
+    const metaAlvo = (target.metadata && typeof target.metadata === 'object' ? target.metadata : {}) as Record<string, unknown>
+    if (target.role !== 'client') return NextResponse.json({ error: 'Sem permissão para este usuário' }, { status: 403 })
+    if (target.plan === 'lifetime') return NextResponse.json({ error: 'Esse cliente já é vitalício.' }, { status: 400 })
+    if (!target.active || metaAlvo.reclamacao)
+      return NextResponse.json({ error: 'Conta bloqueada (reembolso ou cancelamento) — só o João libera.' }, { status: 409 })
+  }
   if (active === false && target.role === 'admin')
     return NextResponse.json({ error: 'Conta admin não pode ser desativada por aqui' }, { status: 400 })
 
@@ -315,7 +338,7 @@ export async function PATCH(req: NextRequest) {
 
   const user = await prisma.user.update({ where: { email: target.email }, data })
   // converter=true só quando o admin DEU um plano (tira do teste grátis); bloquear/desbloquear não converte
-  const licencaSincronizada = await sincronizarLicenca(user.email, user.plan || 'monthly', user.expiresAt ?? null, user.active, !!plan)
+  const licencaSincronizada = await sincronizarLicenca(user.email, user.plan || 'monthly', user.expiresAt ?? null, user.active, !!plan, porSuporte ?? undefined)
 
   // Bloquear só a conta deixaria a EXTENSÃO funcionando (licença é outra chave) — o admin-sync acima derruba as duas
   // juntas. 06/10: antes isto chamava /by-email com o header errado (x-admin-secret) e NUNCA derrubava a licença.

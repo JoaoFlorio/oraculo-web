@@ -86,6 +86,19 @@ export default function SupportClient({ name }: { name: string }) {
     setEnviando(null)
   }
 
+  // 01/12 (João): passar cliente existente para o VITALÍCIO (o João recebe um aviso a cada um). Conta bloqueada = só o admin.
+  async function passarVitalicio(c: Cli) {
+    if (!confirm(`Passar ${c.name || c.email} para o VITALÍCIO?\n\n${c.email}\nPlano atual: ${c.teste ? 'Teste grátis' : PLAN_LABEL[c.plan] || c.plan}\n\nO acesso fica liberado para sempre (site e extensão).`)) return
+    setEnviando(c.email); setMsg(null); setGerado(null)
+    try {
+      const r = await fetch('/api/admin/users', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: c.email, plan: 'lifetime' }) })
+      const d = await r.json().catch(() => ({}))
+      if (r.ok) { setMsg({ text: `${c.email} agora é VITALÍCIO. ✓`, ok: true }); await carregar() }
+      else setMsg({ text: d.error || 'Erro ao passar para o vitalício.', ok: false })
+    } catch { setMsg({ text: 'Falha de conexão.', ok: false }) }
+    setEnviando(null)
+  }
+
   async function criarCliente(e: React.FormEvent) {
     e.preventDefault()
     if (!form.email.trim()) return
@@ -197,7 +210,7 @@ export default function SupportClient({ name }: { name: string }) {
             <div>
               <label style={{ fontSize: 10, color: C.t3, fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', display: 'block', marginBottom: 6 }}>Plano</label>
               <select value={form.plan} onChange={e => setForm({ ...form, plan: e.target.value })} style={{ ...inputSt, width: '100%', boxSizing: 'border-box' }}>
-                {(['monthly', 'biannual', 'annual'] as const).map(p =>  /* vitalício = só admin (POST barra, 05/10) */ <option key={p} value={p}>{PLAN_LABEL[p]}</option>)}
+                {(['monthly', 'biannual', 'annual', 'lifetime'] as const).map(p =>  /* 01/12: suporte também dá vitalício (o João recebe aviso) */ <option key={p} value={p}>{PLAN_LABEL[p]}</option>)}
               </select>
             </div>
             <button type="submit" disabled={criando} style={{ background: GOLD_GRAD, color: '#1a1305', fontWeight: 800, fontSize: 13, padding: '11px 18px', borderRadius: 10, border: 'none', cursor: criando ? 'default' : 'pointer', fontFamily: 'inherit', opacity: criando ? 0.6 : 1, whiteSpace: 'nowrap' }}>{criando ? 'Criando…' : 'Criar acesso'}</button>
@@ -236,6 +249,12 @@ export default function SupportClient({ name }: { name: string }) {
                           style={{ marginLeft: 6, background: 'rgba(94,155,224,0.08)', border: '1px solid rgba(94,155,224,0.3)', color: '#5E9BE0', fontSize: 11, padding: '5px 12px', borderRadius: 7, cursor: enviando === c.email ? 'default' : 'pointer', fontFamily: 'inherit', fontWeight: 600, opacity: enviando === c.email ? 0.5 : 1 }}>
                           Trocar e-mail
                         </button>
+                        {c.plan !== 'lifetime' && c.active && (
+                          <button onClick={() => passarVitalicio(c)} disabled={enviando === c.email} title="Libera o acesso para sempre"
+                            style={{ marginLeft: 6, background: 'rgba(74,222,128,0.08)', border: '1px solid rgba(74,222,128,0.3)', color: C.green, fontSize: 11, padding: '5px 12px', borderRadius: 7, cursor: enviando === c.email ? 'default' : 'pointer', fontFamily: 'inherit', fontWeight: 600, opacity: enviando === c.email ? 0.5 : 1 }}>
+                            Passar p/ vitalício
+                          </button>
+                        )}
                       </td>
                     </tr>
                   )
@@ -244,7 +263,7 @@ export default function SupportClient({ name }: { name: string }) {
             </table>
           </div>
         </div>
-        <div style={{ fontSize: 11, color: C.t3, marginTop: 14, textAlign: 'center' }}>Você pode criar clientes, reenviar senha e corrigir e-mail digitado errado. Vendas e faturamento ficam só com o admin.</div>
+        <div style={{ fontSize: 11, color: C.t3, marginTop: 14, textAlign: 'center' }}>Você pode criar clientes, passar cliente para o vitalício, reenviar senha e corrigir e-mail digitado errado. Vendas e faturamento ficam só com o admin.</div>
       </div>
     </div>
   )
