@@ -202,7 +202,7 @@ function exportCSV(products: any[], category: string) {
 
 
 /* ─── Suporte WhatsApp ───────────────────────────────────────────────────── */
-const WA_LINK = 'https://wa.me/5541987474416?text=Ol%C3%A1!%20Sou%20cliente%20do%20Or%C3%A1culo%20e%20preciso%20de%20ajuda.'
+const WA_LINK = 'https://wa.me/5511936196656?text=Ol%C3%A1!%20Sou%20cliente%20do%20Or%C3%A1culo%20e%20preciso%20de%20ajuda.'
 function WaIcon({size=18,c='#fff'}:{size?:number;c?:string}){
   return(
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{flexShrink:0}}>

@@ -34,9 +34,9 @@ function BloqueioApp({ email }: { email: string }) {
   )
 }
 
-const WA_REEMBOLSO = 'https://wa.me/5541987474416?text=Ol%C3%A1!%20Pedi%20o%20reembolso%20do%20Or%C3%A1culo%20e%20queria%20conversar.'
-const WA = 'https://wa.me/5541987474416?text=Ol%C3%A1!%20Sou%20cliente%20do%20Or%C3%A1culo%20e%20preciso%20de%20ajuda%20com%20o%20pagamento.'
-const WA_RENOVACAO = 'https://wa.me/5541987474416?text=Ol%C3%A1!%20Quero%20pagar%20o%20PIX%20da%20renova%C3%A7%C3%A3o%20do%20Or%C3%A1culo.'
+const WA_REEMBOLSO = 'https://wa.me/5511936196656?text=Ol%C3%A1!%20Pedi%20o%20reembolso%20do%20Or%C3%A1culo%20e%20queria%20conversar.'
+const WA = 'https://wa.me/5511936196656?text=Ol%C3%A1!%20Sou%20cliente%20do%20Or%C3%A1culo%20e%20preciso%20de%20ajuda%20com%20o%20pagamento.'
+const WA_RENOVACAO = 'https://wa.me/5511936196656?text=Ol%C3%A1!%20Quero%20pagar%20o%20PIX%20da%20renova%C3%A7%C3%A3o%20do%20Or%C3%A1culo.'
 const NOME: Record<string, string> = { monthly: 'Mensal', biannual: 'Semestral', annual: 'Anual', lifetime: 'Fundador Vitalício' }
 
 // Cores do visual novo (variáveis --ou-* do painel), com fallback se a página abrir sem elas.
