@@ -905,7 +905,7 @@ export default function AdminClient({ role, name, previewData }: { role: string;
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
                       {([
                         // 03/11: a demo simula a operação DIA A DIA (cada dia do calendário tem o seu faturamento) — só a MÉDIA manda
-                        ['faturamentoDiaMedio', 'Faturamento médio por dia (R$) — padrão 26.500'],
+                        ['faturamentoDiaMedio', 'Escala da curva: dia médio (R$) — vazio = curva padrão (out/26 ≈ 66.300/dia)'],
                         ['marginPct', 'Margem final % (MPA)'], ['tacosPct', 'TACOS % (ads)'], ['commissionPct', 'Comissão Amazon %'], ['fbaPct', 'Tarifa FBA %'], ['roas', 'ROAS (vendas/ads)'],
                       ] as const).map(([k, l]) => (
                         <div key={k}><div style={{ fontSize: 9.5, color: C.t3, marginBottom: 5 }}>{l}</div><input type="number" step="0.01" value={demoCfg[k] ?? ''} onChange={e => setCfg(k, Number(e.target.value))} className="orc-in" style={{ ...inputSt, padding: '9px 11px' }} /></div>

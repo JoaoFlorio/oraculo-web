@@ -128,7 +128,7 @@ function mmdd(d: Date): string {
    Nada a rodar todo dia: amanhã é um dia novo do calendário e entra sozinho.
    ═══════════════════════════════════════════════════════════════════════════ */
 const DIA_MS = 86400000
-const MEDIA_PADRAO = 26500
+const MEDIA_PADRAO = 66300   // 02/12: dia médio de out/2026 na curva mensal (≈ R$ 2,06M ÷ 31)
 const diaDoCalendario = (dayStartMs: number) => Math.floor((dayStartMs - BRT_OFFSET_MS) / DIA_MS)
 function hash01(n: number, salt: number): number {
   let h = (Math.imul(n | 0, 374761393) + Math.imul(salt | 0, 668265263)) >>> 0
@@ -141,14 +141,16 @@ const PESO_SEMANA = [0.96, 1.10, 1.07, 1.03, 0.99, 0.92, 0.85]   // Dom..Sáb
 function dataBR(d: number) { const x = new Date(d * DIA_MS); return { y: x.getUTCFullYear(), m: x.getUTCMonth(), dia: x.getUTCDate(), dow: x.getUTCDay() } }
 // Black Friday = 4ª sexta de novembro; Dia das Mães = 2º domingo de maio.
 function nEsimoDiaSemana(y: number, m: number, dow: number, n: number) { const d1 = new Date(Date.UTC(y, m, 1)).getUTCDay(); return 1 + ((dow - d1 + 7) % 7) + 7 * (n - 1) }
-function fatorVarejo(d: number): { f: number; evento: boolean } {
+function fatorVarejo(d: number): { f: number; evento: boolean; pico?: boolean } {
   const { y, m, dia } = dataBR(d)
   if (m === 10) {
     const bf = nEsimoDiaSemana(y, 10, 5, 4), k = dia - bf
-    if (k === 0) return { f: 1.85, evento: true }
-    if (k === 3) return { f: 1.40, evento: true }                       // Cyber Monday
-    if (k >= -4 && k <= 2) return { f: 1.30 - 0.04 * Math.abs(k), evento: true }
-    if (dia >= bf - 12 && dia < bf - 4) return { f: 1.08, evento: false } // esquenta
+    // 02/12/2026 (João): da véspera da Black até a Cyber Monday ficam os MAIORES dias da história da loja.
+    // Valores fixos (sem ruído, sem dia da semana) → o pico é sempre a sexta da Black.
+    const PICO: Record<number, number> = { [-1]: 2.35, 0: 3.45, 1: 2.7, 2: 2.25, 3: 2.85 }
+    if (PICO[k] != null) return { f: PICO[k], evento: true, pico: true }
+    if (k >= -4 && k <= -2) return { f: 1.42 - 0.08 * (-2 - k), evento: true }
+    if (dia >= bf - 12 && dia < bf - 4) return { f: 1.10, evento: false } // esquenta
   }
   if (m === 11) { if (dia <= 20) return { f: 1.17, evento: false }; if (dia >= 24) return { f: 0.84, evento: false } }
   if (m === 0) return { f: dia <= 15 ? 0.86 : 0.93, evento: false }
@@ -156,28 +158,65 @@ function fatorVarejo(d: number): { f: number; evento: boolean } {
   if (m === 6 && (dia === 15 || dia === 16)) return { f: 1.45, evento: true }   // Prime Day
   return { f: 1, evento: false }
 }
-// Crescimento da operação: ~1,5%/mês em torno de nov/2026 (antes era menor, depois maior), com teto.
-function fatorCrescimento(d: number): number {
-  const meses = (d - diaDoCalendario(Date.UTC(2026, 10, 1) + BRT_OFFSET_MS)) / 30.44
-  return Math.max(0.72, Math.min(1.45, 1 + 0.015 * meses))
+/* 📈 02/12/2026 (pedido do João, apresentação): a loja demo virou operação de 7 dígitos/mês, crescendo mês a mês
+   até a Black. Cada MÊS fecha exatamente no valor desta curva; os DIAS dele mantêm a cara de loja real (dia da
+   semana, ondas, ofertas, rupturas, datas do varejo) — o dia vale  nível do mês × forma do dia ÷ soma das formas do mês.
+   Degraus nada redondos (+137k, +227k, +192k, +284k, +562k na Black). Fora da curva: extrapola devagar. */
+const CURVA_MENSAL: Record<string, number> = {
+  '2025-12': 838417.26,
+  '2026-01': 712903.58, '2026-02': 746281.37, '2026-03': 853126.94, '2026-04': 917488.21,
+  '2026-05': 1068742.15, '2026-06': 1214386.47, '2026-07': 1351927.18, '2026-08': 1579204.63,
+  '2026-09': 1771486.09, '2026-10': 2055392.71, '2026-11': 2617845.32, '2026-12': 2284617.83,
+  '2027-01': 1873209.46,
+}
+const CHAVES_CURVA = Object.keys(CURVA_MENSAL).sort()
+const idxMes = (y: number, m: number) => y * 12 + m
+const chaveMes = (y: number, m: number) => `${y}-${String(m + 1).padStart(2, '0')}`
+function nivelDoMes(y: number, m: number): number {
+  const k = chaveMes(y, m)
+  if (CURVA_MENSAL[k] != null) return CURVA_MENSAL[k]
+  const [py, pm] = CHAVES_CURVA[0].split('-').map(Number), [uy, um] = CHAVES_CURVA[CHAVES_CURVA.length - 1].split('-').map(Number)
+  const i = idxMes(y, m)
+  if (i < idxMes(py, pm - 1)) return CURVA_MENSAL[CHAVES_CURVA[0]] * Math.pow(0.97, idxMes(py, pm - 1) - i)
+  return CURVA_MENSAL[CHAVES_CURVA[CHAVES_CURVA.length - 1]] * Math.pow(1.02, i - idxMes(uy, um - 1))
 }
 type DiaDemo = { receita: number; tacos: number; roas: number }
-function diaDemo(cfg: DemoConfig, d: number): DiaDemo {
-  const media = cfg.faturamentoDiaMedio && cfg.faturamentoDiaMedio > 0 ? cfg.faturamentoDiaMedio : MEDIA_PADRAO
+type Forma = { f: number; oferta: boolean; evento: boolean }
+/** Forma do dia (sem escala): o "peso" dele dentro do mês. */
+function formaDoDia(d: number): Forma {
   const { dia, dow } = dataBR(d)
-  const mes = dia <= 7 ? 1.06 : dia >= 20 && dia <= 27 ? 0.94 : 1
   const varejo = fatorVarejo(d)
+  if (varejo.pico) return { f: varejo.f * (0.97 + 0.06 * hash01(d, 11)), oferta: false, evento: true }
+  const mes = dia <= 7 ? 1.06 : dia >= 20 && dia <= 27 ? 0.94 : 1
   // Ondas lentas (semanas boas e semanas fracas, ±~12%): é o que faz um mês ser diferente do outro.
   const onda = 1 + 0.08 * Math.sin(2 * Math.PI * d / 47 + 1.3) + 0.05 * Math.sin(2 * Math.PI * d / 19 + 0.4)
-  let f = PESO_SEMANA[dow] * mes * varejo.f * fatorCrescimento(d) * onda * (0.72 + 0.56 * ruido(d, 11))
+  let f = PESO_SEMANA[dow] * mes * varejo.f * onda * (0.72 + 0.56 * ruido(d, 11))
   const oferta = hash01(d, 7) < 0.05, ruptura = !oferta && hash01(d, 9) < 0.035
   if (oferta) f *= 1.22 + 0.25 * hash01(d, 8)
   if (ruptura) f *= 0.74 + 0.1 * hash01(d, 10)
-  // dia comum fica entre ~0,57× e ~1,5× da média (R$ 15k–40k com a média padrão); data de varejo pode passar
-  const teto = varejo.evento || oferta ? 2.2 : 1.5
-  const receita = r2(media * Math.max(0.57, Math.min(teto, f)))
-  const tacos = (cfg.tacosPct || 8.5) / 100 * (0.8 + 0.4 * ruido(d, 21)) * (oferta || varejo.evento ? 1.25 : 1)
-  const roas = (cfg.roas || 6.2) * (0.84 + 0.32 * ruido(d, 23)) * (oferta ? 1.1 : 1)
+  // dia comum fica entre ~0,57× e ~1,5× do dia médio; data de varejo/oferta pode ir a 2,2×
+  return { f: Math.max(0.57, Math.min(varejo.evento || oferta ? 2.2 : 1.5, f)), oferta, evento: varejo.evento }
+}
+const somaFormas = new Map<number, number>()
+function somaFormasDoMes(y: number, m: number): number {
+  const k = idxMes(y, m)
+  let s = somaFormas.get(k)
+  if (s == null) {
+    s = 0
+    const d0 = Math.floor(Date.UTC(y, m, 1) / DIA_MS), d1 = Math.floor(Date.UTC(y, m + 1, 1) / DIA_MS)
+    for (let d = d0; d < d1; d++) s += formaDoDia(d).f
+    somaFormas.set(k, s)
+  }
+  return s
+}
+function diaDemo(cfg: DemoConfig, d: number): DiaDemo {
+  // faturamentoDiaMedio (Admin → conta demo) agora ESCALA a curva inteira; vazio = a curva como está.
+  const escala = cfg.faturamentoDiaMedio && cfg.faturamentoDiaMedio > 0 ? cfg.faturamentoDiaMedio / MEDIA_PADRAO : 1
+  const { y, m } = dataBR(d)
+  const forma = formaDoDia(d)
+  const receita = r2(escala * nivelDoMes(y, m) * forma.f / somaFormasDoMes(y, m))
+  const tacos = (cfg.tacosPct || 8.5) / 100 * (0.8 + 0.4 * ruido(d, 21)) * (forma.oferta || forma.evento ? 1.25 : 1)
+  const roas = (cfg.roas || 6.2) * (0.84 + 0.32 * ruido(d, 23)) * (forma.oferta ? 1.1 : 1)
   return { receita, tacos, roas }
 }
 // Curva de vendas por hora (BRT): madrugada fraca, manhã subindo, pico à noite. HOJE = dia cheio × fração já vendida.
