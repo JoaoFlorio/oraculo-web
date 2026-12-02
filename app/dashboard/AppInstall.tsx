@@ -336,6 +336,7 @@ export default function AppInstall({ isAdmin = false }: { isAdmin?: boolean }) {
               {pushOn ? (
                 <>
                   <p style={p}>Prontinho: a cada venda na Amazon, seu celular avisa. 💰</p>
+                  <DetalheAviso />
                   <button onClick={() => sendTest()} disabled={testState === 'sending'}
                     style={{ width: '100%', padding: '9px 12px', borderRadius: 9, cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, fontWeight: 700, marginTop: 10,
                       border: '1px solid rgba(240,180,41,0.4)', background: 'transparent',
@@ -362,5 +363,40 @@ export default function AppInstall({ isAdmin = false }: { isAdmin?: boolean }) {
         </div>
       )}
     </>
+  )
+}
+
+/* 02/12 (pedido de clientes via Marli): o aviso de venda pode trazer o NOME do produto e o LUCRO estimado — opcional,
+ * desligado por padrão (quem mostra o celular pra outras pessoas pode não querer). Fica em User.metadata.push_venda_detalhe,
+ * que o vigia de vendas do backend lê a cada venda. O lucro só aparece quando o produto tem custo cadastrado na Gestão. */
+function DetalheAviso() {
+  const [pref, setPref] = useState<{ produto: boolean; margem: boolean } | null>(null)
+  const [salvo, setSalvo] = useState(false)
+  useEffect(() => {
+    fetch('/api/user/metadata?key=push_venda_detalhe').then(r => r.json())
+      .then(d => setPref({ produto: d?.value?.produto === true, margem: d?.value?.margem === true }))
+      .catch(() => setPref({ produto: false, margem: false }))
+  }, [])
+  if (!pref) return null
+  const mudar = (k: 'produto' | 'margem', v: boolean) => {
+    const novo = { ...pref, [k]: v }
+    setPref(novo); setSalvo(false)
+    fetch('/api/user/metadata', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'push_venda_detalhe', value: novo }) })
+      .then(r => { if (r.ok) setSalvo(true) }).catch(() => {})
+  }
+  const linha: React.CSSProperties = { display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12, color: '#CBD5E1', marginTop: 8, cursor: 'pointer', lineHeight: 1.4 }
+  return (
+    <div style={{ marginTop: 10, padding: '10px 12px', borderRadius: 10, border: '1px solid rgba(255,255,255,0.08)', background: 'rgba(255,255,255,0.02)' }}>
+      <div style={{ fontSize: 11.5, fontWeight: 700, color: '#E2E8F0' }}>O que mostrar no aviso (opcional)</div>
+      <label style={linha}>
+        <input type="checkbox" checked={pref.produto} onChange={e => mudar('produto', e.target.checked)} style={{ marginTop: 2 }} />
+        <span>Nome do produto vendido</span>
+      </label>
+      <label style={linha}>
+        <input type="checkbox" checked={pref.margem} onChange={e => mudar('margem', e.target.checked)} style={{ marginTop: 2 }} />
+        <span>Lucro estimado da venda <span style={{ color: '#64748B' }}>(só aparece se o produto tiver custo cadastrado na Gestão)</span></span>
+      </label>
+      {salvo && <div style={{ fontSize: 11, color: '#34D399', marginTop: 6 }}>Salvo ✓ — vale a partir da próxima venda.</div>}
+    </div>
   )
 }
