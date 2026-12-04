@@ -430,14 +430,17 @@ export function demoInventory(cfg: DemoConfig): any {
     const reserved = Math.round(unidadesMes * 0.04)   // ~1 dia reservado (em separação)
     // velocidadeDia: o /inventory real devolve (getSkuTrend 14d) e o NEO usa pra cobertura. Sem ela a
     // demo parecia "11 SKUs sem venda" (26/09).
-    return { sku: p.sku, asin: p.asin || demoAsin(p.sku), name: p.name, image: p.image || '', fulfillable, inbound, reserved, unfulfillable: 0, demoBlur: !!cfg.featuredSku && p.sku !== cfg.featuredSku, velocidadeDia: Math.round(unidadesMes / 30 * 1000) / 1000 }
+    // 04/12: preço do anúncio + comissão/FBA por unidade (o /inventory real devolve) — a aba Estoque e o
+    // Relatório completo da conta precisam deles; sem isso a demo mostrava "—" no valor para vender.
+    const preco = p.price || 0
+    return { sku: p.sku, asin: p.asin || demoAsin(p.sku), name: p.name, image: p.image || '', fulfillable, inbound, reserved, unfulfillable: 0, unavailable: 0, total: fulfillable + inbound + reserved, preco: preco > 0 ? preco : null, comissao: r2(preco * (cfg.commissionPct || 15) / 100), tarifaFba: r2(preco * (cfg.fbaPct || 8) / 100), demoBlur: !!cfg.featuredSku && p.sku !== cfg.featuredSku, velocidadeDia: Math.round(unidadesMes / 30 * 1000) / 1000 }
   })
   // ⚠️ A chave é `inventario`, não `itens`: é o nome que o backend real devolve
   // e o único que o painel lê (`GestaoHub` linha ~1091 exige
   // Array.isArray(d.inventario), senão marca 'indisponível'). Com `itens` a
   // conta DEMO mostrava Estoque FBA vazio e Curva Z morta — bem na conta usada
   // pra apresentar. Corrigido 21/07.
-  return { connected: true, inventario: itens, demo: true }
+  return { connected: true, inventario: itens, taxasCompletas: true, demo: true }
 }
 
 // ID de pedido no formato da Amazon (701-NNNNNNN-NNNNNNN), determinístico.

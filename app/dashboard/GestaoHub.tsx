@@ -9,6 +9,7 @@ import {
 } from 'recharts'
 import { getFinanceData, summary, productMetrics, abcCurve, type ProductMetrics } from './financeiroMock'
 import { adsDoProduto, temAdsPorSku, adsSemVenda } from '@/lib/adsProduto'
+import { relatorioDaConta, planilhaDaConta } from '@/lib/relatorioConta'
 import { margemDoProduto, custosFixosDoPeriodo, totaisDoPeriodo, lucroDoPeriodo, ajustesDoPedido, ajustesDoProduto, type AjustePedido } from '@/lib/margemProduto'
 import { maturidadeDoPeriodo, type SeloMaturidade } from '@/lib/maturidadePeriodo'
 import { snapshotDoPeriodo, narrarMudancas, reconciliar, normalizarMarcos, chaveDoPeriodo, type SnapshotPeriodo, type MarcosPeriodo, type Diario, type Reconciliacao } from '@/lib/diarioPeriodo'
@@ -4550,13 +4551,22 @@ function downloadCSV(filename:string,content:string){
   const url=URL.createObjectURL(blob)
   const a=document.createElement('a'); a.href=url; a.download=filename; a.click(); URL.revokeObjectURL(url)
 }
-function Relatorio({realDre,inv,costs={},adsReal}:{realDre?:any;inv?:any;costs?:Record<string,number>;adsReal?:any}){
+function Relatorio({realDre,inv,costs={},adsReal,cmv={},extras={},imposto=0}:{realDre?:any;inv?:any;costs?:Record<string,number>;adsReal?:any;cmv?:Record<string,number>;extras?:Record<string,number>;imposto?:number}){
   const t=useT()
   const produtos:any[]=realDre?.produtos||[]
   const reembolsos:any[]=realDre?.reembolsos||[]
   const inventario:any[]=inv?.inventario||[]
   const L=realDre?.linhas||{}
-  const reps:{label:string;icon:string;off:boolean;gen:()=>string;file:string}[]=[
+  const reps:{label:string;icon:string;off:boolean;gen:()=>string;file:string;destaque?:string}[]=[
+    // 04/12 (ideia de cliente via Marli): tudo que a pessoa tem na conta — investido, valor para vender,
+    // custo de cada produto, prep center, lucro potencial. Fonte única em lib/relatorioConta.
+    {label:'Relatório completo da conta',icon:'ti-report-money',off:!inventario.length,file:'conta-completa',
+      destaque:'Quanto você tem investido, quanto tem para vender, custo de cada produto e do prep',
+      gen:()=>{
+        // taxasCompletas: a MESMA régua da aba Estoque (sem a garantia do backend, tarifa vira "não medida").
+        const linhas=planilhaDaConta(relatorioDaConta(inventario,cmv,extras,imposto,!!inv?.taxasCompletas),new Date())
+        return toCSV(linhas[0].map(String),linhas.slice(1))
+      }},
     {label:'Produtos / Vendas',icon:'ti-list',off:!produtos.length,file:'produtos-vendas',
       gen:()=>toCSV(['Produto','SKU','ASIN','Unidades','Valor de venda (preço do anúncio)','Preço médio','Custo un. (produto + extras)'],produtos.map(p=>{const vv=(p.principal ?? p.receita)||0;return [p.name||p.sku,p.sku,p.asin||'',p.units,vv,p.units>0?(vv/p.units).toFixed(2):'0',costs[p.sku]||0]}))},
     {label:'Reembolsos',icon:'ti-arrow-back-up',off:!reembolsos.length,file:'reembolsos',
@@ -4578,8 +4588,9 @@ function Relatorio({realDre,inv,costs={},adsReal}:{realDre?:any;inv?:any;costs?:
     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(190px,1fr))',gap:11}}>
       {reps.map((r,i)=>(
         <div key={i} onClick={()=>{ if(!r.off) downloadCSV(`oraculo-${r.file}.csv`,r.gen()) }}
-          style={{background:t.card,border:`1px solid ${t.line}`,borderRadius:12,padding:'14px 15px',display:'flex',alignItems:'center',justifyContent:'space-between',cursor:r.off?'default':'pointer',opacity:r.off?0.45:1}}>
-          <span style={{display:'flex',alignItems:'center',gap:8,fontSize:13,fontWeight:500,color:t.t1,fontFamily:FG}}><i className={`ti ${r.icon}`} style={{fontSize:18,color:t.gold}} aria-hidden="true"/>{r.label}</span>
+          style={{background:t.card,border:`1px solid ${r.destaque?t.gold:t.line}`,borderRadius:12,padding:'14px 15px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,cursor:r.off?'default':'pointer',opacity:r.off?0.45:1,gridColumn:r.destaque?'1 / -1':undefined}}>
+          <span style={{display:'flex',alignItems:'center',gap:8,fontSize:13,fontWeight:r.destaque?700:500,color:t.t1,fontFamily:FG}}><i className={`ti ${r.icon}`} style={{fontSize:18,color:t.gold}} aria-hidden="true"/>
+            <span>{r.label}{r.destaque && <span style={{display:'block',fontSize:11.5,fontWeight:400,color:t.t2,marginTop:2}}>{r.destaque}</span>}</span></span>
           <i className="ti ti-download" style={{fontSize:16,color:r.off?t.t3:t.grn}} aria-hidden="true"/>
         </div>
       ))}
@@ -6390,7 +6401,7 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
         {tab==='gerenc' && <Gerenciamento realDre={realDre} inv={inventory} costs={costs} extras={extras} onCost={setCost} onExtra={setExtra} mockM={m} hide={hide} connected={amazonConnected} imposto={imposto} onImposto={saveImposto} isAdmin={isAdmin}/>}
         {tab==='avaliac' && <Avaliacoes t={{card:t.card,line:t.line,t1:t.t1,t2:t.t2,t3:t.t3,gold:t.gold,grn:t.grn,red:t.red,dark:!!t.dark}}/>}
         {tab==='fulfil' && <Fulfillment inv={inventory} realDre={realDre} connected={amazonConnected} mockM={m} costs={custoUnit} hide={hide}/>}
-        {tab==='relat'  && <Relatorio realDre={realDre} inv={inventory} costs={custoUnit} adsReal={adsData}/>}
+        {tab==='relat'  && <Relatorio realDre={realDre} inv={inventory} costs={custoUnit} adsReal={adsData} cmv={costs} extras={extras} imposto={imposto}/>}
         </div>
         {tab==='repasse'&& <RepassesHub connected={amazonConnected} range={range} hide={hide}/>}
         {tab==='dre'    && <div style={{marginTop:-8}}><FinanceiroPanel promoActive={promoActive} promoType={promoType}/></div>}
