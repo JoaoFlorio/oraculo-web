@@ -720,7 +720,8 @@ function Resumo({hide,realDre,cmv=0,impostoTotal=0,credito=0,custoEventual=0,arm
     // não tinha o relatório pronto — a doutrina oposta à de lib/adsProduto.ts, que
     // devolve null justamente pra tela poder dizer "não sei".
     const ads: number|null = adsReal?.ready ? (Number(adsReal.spend)||0) : null
-    const adsPending = adsConnected && !(adsReal?.ready)   // ads conectado mas ainda gerando relatório
+    // Espelho parado (token inválido etc.): NÃO é "gerando" nem R$ 0,00 — é "não sei" (—) + aviso de reconectar.
+    const adsPending = adsConnected && !(adsReal?.ready) && !adsReal?.desatualizado   // ads conectado mas ainda gerando relatório
     /* ⭐⭐ FATURAMENTO = VALOR DA VENDA (preço do anúncio, linhas.principal) — a
        régua do Gestor, decidida pelo João em 01/09. O bruto-com-frete (receitaBruta)
        fazia o KPI mostrar R$20,89 numa venda de R$11,99 (frete do comprador FBA).
@@ -3997,7 +3998,7 @@ function Ads({m,hide,adsReal,adsConnected,adsLoading,isAdmin,margemAds,realDre,i
   if(!adsReal?.ready) return(<>{subNav}
     <div style={{background:t.card,border:`1px solid ${t.line}`,borderRadius:14,padding:'22px 20px',textAlign:'center' as const,color:t.t2,fontSize:12.5}}>
       <i className={`ti ti-${adsLoading?'loader-2':'clock'}`} style={{fontSize:24,color:t.gold,display:'block',marginBottom:8}} aria-hidden="true"/>
-      {adsLoading?'Gerando o relatório de ads na Amazon… na 1ª vez leva alguns minutos; depois fica instantâneo (atualiza no fundo).':'Relatório de ads indisponível no momento. Tente atualizar em instantes.'}
+      {adsLoading?'Gerando o relatório de ads na Amazon… na 1ª vez leva alguns minutos; depois fica instantâneo (atualiza no fundo).':adsReal?.desatualizado?<>Os anúncios pararam de atualizar{adsReal?.atualizadoAte?` (último dado: ${String(adsReal.atualizadoAte).split('-').reverse().slice(0,2).join('/')})`:''}. A Amazon costuma pedir nova autorização. <a href="/api/ads/connect" style={{color:t.gold,fontWeight:600}}>Reconectar Ads</a> (não apaga nada).</>:'Relatório de ads indisponível no momento. Tente atualizar em instantes.'}
     </div>
   </>)
   /* Catálogo pra foto e nome: quem VENDEU no período (DRE) ∪ quem tem ESTOQUE.
@@ -6090,6 +6091,8 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
       fetch(`/api/ads/report?${qs}`).then(r=>r.json()).then(d=>{
         if(!alive) return
         if(d && d.ready){ setAdsData(d); setAdsLoading(false) }
+        // Ads parou de sincronizar (07/12, caso Maikel): o backend avisa em vez de somar dias faltando como zero.
+        else if(d && d.desatualizado){ setAdsData(d); setAdsLoading(false) }
         // Jitter (12-15s) pra 100 clientes não baterem no MESMO tick e virarem
         // rajada sincronizada no backend/Ads API. 1ª geração leva ~10min.
         else if(d && d.generating && tries++<70){ timer=setTimeout(tick,12000+Math.floor(Math.random()*3000)) }
@@ -6333,6 +6336,11 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
               <span style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:11.5,fontWeight:600,color:t.grn,background:t.pillGrn[0],padding:'5px 11px',borderRadius:20}}>
                 <i className="ti ti-speakerphone" style={{fontSize:13}} aria-hidden="true"/>Ads conectado
               </span>
+              {adsData?.desatualizado && (
+                <a href="/api/ads/connect" title="O Ads parou de sincronizar (a Amazon costuma pedir nova autorização). Reconectar não apaga nada." style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:11.5,fontWeight:600,color:t.red,background:t.dark?'rgba(239,68,68,.12)':'#fdecec',padding:'5px 11px',borderRadius:20,textDecoration:'none'}}>
+                  <i className="ti ti-alert-triangle" style={{fontSize:13}} aria-hidden="true"/>Ads sem atualizar{adsData?.atualizadoAte?` desde ${String(adsData.atualizadoAte).split('-').reverse().slice(0,2).join('/')}`:''} · Reconectar
+                </a>
+              )}
               <button onClick={()=>{ if(confirm('Desconectar apenas o Ads? Sua conta Amazon (SP-API) continua conectada. Você poderá reconectar o Ads com a conta certa.')) fetch('/api/ads/disconnect',{method:'POST'}).then(()=>location.reload()) }} style={{background:'none',border:'none',color:t.t3,fontSize:11,cursor:'pointer',fontFamily:'inherit',textDecoration:'underline'}}>desconectar Ads</button>
             </>)}
             {adsConnected===false && (
