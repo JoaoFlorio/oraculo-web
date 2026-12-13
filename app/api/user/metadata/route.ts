@@ -10,7 +10,7 @@ import { prisma } from '@/lib/db'
 //  · demo    → config da conta demo (gravada pelo admin em /api/admin/demo)
 //  · partner_* → consentimento LGPD p/ parceiro (Sellion/Mentoria) — só server-to-server
 //    (backend /api/partner/consent e /entrar-parceiro); não existe botão do cliente.
-const RESERVADAS = new Set(['totp', 'totpPending', 'loginLock', 'teste', 'terms', 'demo'])
+const RESERVADAS = new Set(['totp', 'totpPending', 'loginLock', 'teste', 'terms', 'termsHistorico', 'demo'])   // termsHistorico: 13/12
 const reservada = (k: string) => RESERVADAS.has(k) || k.startsWith('partner_')
 const semReservadas = (m: Record<string, unknown>) => Object.fromEntries(Object.entries(m).filter(([k]) => !reservada(k)))
 

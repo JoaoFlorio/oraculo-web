@@ -16,8 +16,9 @@ export function reportarErroDeTela(onde: string, e: unknown): void {
     fetch('/api/client-error', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
       body: JSON.stringify({
-        onde, nome: err?.name || '', msg: `${err?.message || String(e)}${err?.digest ? ` [digest ${err.digest}]` : ''}`,
-        stack: err?.stack || '', url: location.pathname + location.search,
+        onde, nome: err?.name || '', msg: `${err?.message || String(e)}${err?.digest ? ` [digest ${err.digest}]` : ''}`.slice(0, 500),
+        // 13/12: o servidor descarta corpo acima de 8 KB — corta aqui (o servidor guarda só 2.000 de stack mesmo)
+        stack: (err?.stack || '').slice(0, 2000), url: (location.pathname + location.search).slice(0, 200),
       }),
     }).catch(() => {})
   } catch { /* relatório nunca atrapalha a tela */ }

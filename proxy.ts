@@ -44,35 +44,47 @@ const ROTAS_RL = new Set([
   '/api/auth/login', '/api/auth/register', '/api/auth/forgot-password', '/api/auth/reset-password',
   '/api/user/change-password', '/api/auth/totp',
   '/api/teste/iniciar', '/api/teste/reenviar', '/api/teste/confirmar',
+  '/api/conta/excluir',   // 13/12 (varredura 3): roda bcrypt com qualquer sessão — sem balde, um loop saturava a CPU
 ])
+
+// 🔒 13/12 (varredura 3): /api/client-error é público e grava no banco. Balde PRÓPRIO por IP (não divide com o login:
+// uma tela quebrando em laço não pode tirar as tentativas de login daquele IP). O excesso é descartado.
+const ROTA_ERRO = '/api/client-error'
+const MAX_ERRO = 10                                   // 10 relatórios/min/IP
+const baldesErro = new Map<string, Balde>()
+
+/** Conta 1 no balde do IP; devolve o balde se passou do teto nesta janela (senão null). */
+function estourou(mapa: Map<string, Balde>, ip: string, max: number, agora: number): Balde | null {
+  const b = mapa.get(ip)
+  if (!b || b.resetAt < agora) mapa.set(ip, { count: 1, resetAt: agora + JANELA_MS })
+  else if (++b.count > max) return b
+  // Limpeza preguiçosa dos baldes expirados quando o mapa cresce (memória sob
+  // controle num ataque de muitos IPs, sem timer rodando à toa).
+  if (mapa.size > 5000) for (const [k, v] of mapa) if (v.resetAt < agora) mapa.delete(k)
+  return null
+}
 
 export function proxy(req: NextRequest) {
   if (origemEstranha(req)) return NextResponse.json({ error: 'Origem não permitida' }, { status: 403 })
-  if (!ROTAS_RL.has(req.nextUrl.pathname.replace(/\/+$/, ''))) return NextResponse.next()
-  const ip = ipDe(req)
+  const rota = req.nextUrl.pathname.replace(/\/+$/, '')
+  if (rota === ROTA_ERRO) {
+    if (estourou(baldesErro, ipDe(req), MAX_ERRO, Date.now())) return new NextResponse(null, { status: 429 })
+    return NextResponse.next()
+  }
+  if (!ROTAS_RL.has(rota)) return NextResponse.next()
   const agora = Date.now()
-  const b = baldes.get(ip)
-
-  if (!b || b.resetAt < agora) {
-    baldes.set(ip, { count: 1, resetAt: agora + JANELA_MS })
-  } else if (++b.count > MAX) {
+  const b = estourou(baldes, ipDe(req), MAX, agora)
+  if (b) {
     const retry = Math.max(1, Math.ceil((b.resetAt - agora) / 1000))
     return NextResponse.json(
       { error: 'Muitas tentativas. Aguarde um minuto e tente de novo.' },
       { status: 429, headers: { 'Retry-After': String(retry) } },
     )
   }
-
-  // Limpeza preguiçosa dos baldes expirados quando o mapa cresce (memória sob
-  // controle num ataque de muitos IPs, sem timer rodando à toa).
-  if (baldes.size > 5000) {
-    for (const [k, v] of baldes) if (v.resetAt < agora) baldes.delete(k)
-  }
-
   return NextResponse.next()
 }
 
-// Rate limit: só as rotas de ROTAS_RL (bcrypt/envio de e-mail/WhatsApp/código 2FA — teste grátis desde 05/10, 2FA desde
+// Rate limit: só as rotas de ROTAS_RL + o /api/client-error em balde próprio (13/12) (bcrypt/envio de e-mail/WhatsApp/código 2FA — teste grátis desde 05/10, 2FA desde
 // 28/10). A checagem de origem (CSRF) vale pra toda a /api.
 //
 // ⚠️ 09/11 (bug de produção): o proxy faz o Next guardar uma cópia do corpo na memória e CORTA em 10 MB

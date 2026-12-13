@@ -36,7 +36,9 @@ export async function POST(req: NextRequest) {
 
     await prisma.user.update({
       where: { id: user.id },
-      data: { password: hashed },
+      // 13/12 (varredura 3): trocou a senha → o link de "esqueci a senha" pedido antes (por terceiro, numa caixa
+      // comprometida) morre junto. Antes só o reset-password limpava o token, e ele seguia valendo por até 1 h.
+      data: { password: hashed, resetToken: null, resetTokenExpAt: null },
     })
 
     // Por segurança, encerra as demais sessões (outros dispositivos) — mantém a atual

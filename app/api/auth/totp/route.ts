@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic'
 import { prisma } from '@/lib/db'
 import { getSession } from '@/lib/auth'
 import { novoSegredoTotp, uriTotp, qrTotp, codigoTotpValido, totpDe } from '@/lib/totp'
+import { reservarTentativa, devolverTentativa } from '@/lib/travaLogin'
 
 /* 2FA da conta (23/09/2026):
  *   GET  → { enabled }
@@ -19,21 +20,17 @@ export async function GET() {
 }
 
 /** Erro de código no 2FA conta no mesmo contador da trava de login (5 erros → trava) — sem isso, quem tivesse a
- *  sessão chutava os 6 dígitos do `disable` à vontade. Com a conta travada, a rota recusa antes de conferir. */
-async function registrarErroCodigo(userId: string): Promise<void> {
-  try {
-    const rows = await prisma.$queryRaw<{ n: number }[]>`
-      UPDATE "User" SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('loginLock',
-             jsonb_build_object('n', COALESCE((metadata->'loginLock'->>'n')::int, 0) + 1,
-                                'until', COALESCE((metadata->'loginLock'->>'until')::bigint, 0)))
-       WHERE id = ${userId} RETURNING (metadata->'loginLock'->>'n')::int AS n`
-    const n = Number(rows?.[0]?.n || 0)
-    if (n >= 5) {
-      const until = String(Date.now() + Math.min(3600_000, 15 * 60_000 * Math.pow(2, n - 5)))
-      await prisma.$executeRaw`UPDATE "User" SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('loginLock', jsonb_build_object('n', ${n}::int, 'until', ${until}::bigint)) WHERE id = ${userId}`
-    }
-  } catch (e) { console.error('[totp] contador de erro falhou:', e) }
+ *  sessão chutava os 6 dígitos do `disable` à vontade. Com a conta travada, a rota recusa antes de conferir.
+ *  13/12 (varredura 3): a tentativa é RESERVADA antes de conferir (UPDATE atômico, lib/travaLogin.ts) — antes contava só
+ *  depois e uma rajada paralela passava toda pela checagem. Código certo devolve a reserva (não é erro). */
+async function conferirCodigo(userId: string, secret: string, code: string): Promise<'ok' | 'erro' | 'travado'> {
+  const reserva = await reservarTentativa(userId)
+  if (!reserva) return 'travado'
+  if (!(await codigoTotpValido(secret, code))) return 'erro'
+  await devolverTentativa(userId, reserva)
+  return 'ok'
 }
+const TRAVADO = () => NextResponse.json({ error: 'Muitas tentativas. Tente de novo mais tarde.' }, { status: 429 })
 
 export async function POST(req: NextRequest) {
   const user = await getSession()
@@ -49,8 +46,9 @@ export async function POST(req: NextRequest) {
   // 28/10 (varredura): com o 2FA JÁ ativo, gerar/ativar outro exigia nada — uma sessão roubada trocava o autenticador do
   // dono (e ele ficava de fora). Agora trocar exige o código do autenticador ATUAL; e erro de código conta na trava de login.
   const ativo = totpDe(meta)
-  if (ativo && (acao === 'setup' || acao === 'enable') && !(await codigoTotpValido(ativo.secret, b?.codigoAtual))) {
-    await registrarErroCodigo(user.id)
+  const confAtual = ativo && (acao === 'setup' || acao === 'enable') ? await conferirCodigo(user.id, ativo.secret, b?.codigoAtual) : 'ok'
+  if (confAtual === 'travado') return TRAVADO()
+  if (confAtual === 'erro') {
     return NextResponse.json({ error: 'O 2FA já está ativo — informe o código do autenticador atual para trocar.', precisaCodigoAtual: true }, { status: 400 })
   }
 
@@ -64,7 +62,9 @@ export async function POST(req: NextRequest) {
   if (acao === 'enable') {
     const pend = meta.totpPending as { secret?: string } | undefined
     if (!pend?.secret) return NextResponse.json({ error: 'Gere o QR primeiro' }, { status: 400 })
-    if (!(await codigoTotpValido(pend.secret, b?.code))) { await registrarErroCodigo(user.id); return NextResponse.json({ error: 'Código inválido — confira o relógio do celular e tente de novo' }, { status: 400 }) }
+    const conf = await conferirCodigo(user.id, pend.secret, b?.code)
+    if (conf === 'travado') return TRAVADO()
+    if (conf === 'erro') { return NextResponse.json({ error: 'Código inválido — confira o relógio do celular e tente de novo' }, { status: 400 }) }
     const { totpPending: _p, ...resto } = meta
     await prisma.user.update({ where: { id: user.id }, data: { metadata: { ...resto, totp: { secret: pend.secret, enabledAt: new Date().toISOString() } } as object } })
     return NextResponse.json({ ok: true, enabled: true })
@@ -72,7 +72,9 @@ export async function POST(req: NextRequest) {
   if (acao === 'disable') {
     const t = totpDe(meta)
     if (!t) return NextResponse.json({ ok: true, enabled: false })
-    if (!(await codigoTotpValido(t.secret, b?.code))) { await registrarErroCodigo(user.id); return NextResponse.json({ error: 'Código inválido' }, { status: 400 }) }
+    const conf = await conferirCodigo(user.id, t.secret, b?.code)
+    if (conf === 'travado') return TRAVADO()
+    if (conf === 'erro') return NextResponse.json({ error: 'Código inválido' }, { status: 400 })
     const { totp: _t, totpPending: _p, ...resto } = meta
     await prisma.user.update({ where: { id: user.id }, data: { metadata: resto as object } })
     return NextResponse.json({ ok: true, enabled: false })

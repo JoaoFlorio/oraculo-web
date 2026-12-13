@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic'
 import bcrypt from 'bcryptjs'
 import { getSessionOrExpired, COOKIE } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { reservarTentativa, zerarTrava } from '@/lib/travaLogin'
 
 // 18/11/2026 — EXCLUIR MINHA CONTA (App Store 5.1.1(v), Google Play "exclusão de conta", LGPD art. 18).
 // GET  → o que avisar antes (tem assinatura ativa na Greenn? a cobrança é dela e não para sozinha).
@@ -32,7 +33,12 @@ export async function POST(req: NextRequest) {
 
   const user = await prisma.user.findUnique({ where: { id: sessao.id } })
   if (!user) return NextResponse.json({ error: 'Conta não encontrada.' }, { status: 404 })
+  // 🔒 13/12 (varredura 3): a senha daqui conta na MESMA trava do login (reserva antes do bcrypt) — antes, com um cookie
+  // roubado, dava pra chutar senhas sem limite. O balde por IP do proxy (ROTAS_RL) segura o flood de bcrypt (DoS de CPU).
+  const reserva = await reservarTentativa(user.id)
+  if (!reserva) return NextResponse.json({ error: 'Muitas tentativas. Tente de novo mais tarde.' }, { status: 429 })
   if (!(await bcrypt.compare(b.senha, user.password))) return NextResponse.json({ error: 'Senha incorreta.' }, { status: 401 })
+  await zerarTrava(user.id)
 
   // Conta demo: os revisores da Apple/Google testam o fluxo — mostra que funciona sem apagar a demo.
   if (user.role === 'demo') return NextResponse.json({ ok: true, simulado: true })
