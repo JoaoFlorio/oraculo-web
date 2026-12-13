@@ -51,6 +51,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `Não é permitido alterar uma conta ${exists.role}` }, { status: 403 })
     }
     await prisma.user.update({ where: { id: exists.id }, data: { role: teamRole } })
+    // 🔒 13/12 (varredura 3): as sessões de CLIENTE (até 30 dias) ganhavam os poderes de equipe na hora, sem a regra de
+    // 8 h nem o e-mail de "novo acesso privilegiado". Derruba todas: ele entra de novo já como equipe.
+    await prisma.session.deleteMany({ where: { userId: exists.id } })
     return NextResponse.json({ ok: true, action: 'promoted', role: teamRole, kept: true })
   }
 

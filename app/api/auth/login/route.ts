@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs'
 import { prisma } from '@/lib/db'
 import { createToken, COOKIE, accessDenied, ttlMsDe } from '@/lib/auth'
 import { codigoTotpValido, totpDe } from '@/lib/totp'
+import { reservarTentativa, devolverTentativa, zerarTrava } from '@/lib/travaLogin'
 
 // ⚠️ SEGURANÇA (pentest 06/08/2026): hash "isca" de custo 12 pra igualar o TEMPO
 // de resposta quando o e-mail NÃO existe. Sem isso, e-mail inexistente respondia
@@ -11,28 +12,6 @@ import { codigoTotpValido, totpDe } from '@/lib/totp'
 // tempo e descobria quais e-mails são clientes (enumeração). Agora os dois
 // caminhos rodam um bcrypt.compare equivalente.
 const HASH_ISCA = '$2b$12$ZUNqUoaHoA.7urkvufERLuUXm2gEDx1O/4enNAx4ah2JM4vn2ivcq'
-
-// 🔒 23/09 (achado 36): contador ATÔMICO no jsonb — rajadas paralelas de vários IPs somavam
-// uma vez só (read-modify-write) e reabriam margem de força bruta. 5 erros → 15 min dobrando.
-async function registrarFalhaLogin(userId: string): Promise<void> {
-  try {
-    const rows = await prisma.$queryRaw<{ n: number }[]>`
-      UPDATE "User"
-         SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('loginLock',
-               jsonb_build_object('n', COALESCE((metadata->'loginLock'->>'n')::int, 0) + 1,
-                                  'until', COALESCE((metadata->'loginLock'->>'until')::bigint, 0)))
-       WHERE id = ${userId}
-       RETURNING (metadata->'loginLock'->>'n')::int AS n`
-    const n = Number(rows?.[0]?.n || 0)
-    if (n >= 5) {
-      // 28/10 (varredura): teto de 1 h (era 24 h). Qualquer um que soubesse o e-mail mantinha a conta do dono — admin e
-      // demo inclusive — trancada o dia inteiro com ~1 tentativa/dia. 1 h ainda limita a força bruta a ~5 senhas/hora
-      // por conta (fora o limite por IP do proxy), e o "esqueci a senha" agora destrava.
-      const until = String(Date.now() + Math.min(3600_000, 15 * 60_000 * Math.pow(2, n - 5)))
-      await prisma.$executeRaw`UPDATE "User" SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('loginLock', jsonb_build_object('n', ${n}::int, 'until', ${until}::bigint)) WHERE id = ${userId}`
-    }
-  } catch (e) { console.error('[login] trava por conta falhou:', e) }
-}
 
 export async function POST(req: NextRequest) {
   try {
@@ -52,31 +31,27 @@ export async function POST(req: NextRequest) {
     // 🔒 23/09: TRAVA POR CONTA (o rate limit do proxy era só por IP): 5 erros seguidos
     // bloqueiam 15 min (dobrando a cada 5), com a MESMA resposta genérica — não revela
     // nem que a conta existe nem que está travada. Guardado em User.metadata.loginLock.
+    // 13/12 (varredura 3): a tentativa é RESERVADA antes do bcrypt (UPDATE atômico) — rajada paralela não fura mais.
     const metaLogin = ((user as any).metadata ?? {}) as Record<string, any>
-    const lock = (metaLogin.loginLock || {}) as { n?: number; until?: number }
-    if (lock.until && lock.until > Date.now()) {
+    const reserva = await reservarTentativa(user.id)
+    if (!reserva) {
       await bcrypt.compare(String(password), HASH_ISCA)
       return NextResponse.json({ error: 'E-mail ou senha incorretos' }, { status: 401 })
     }
     const valid = await bcrypt.compare(password, user.password)
-    if (!valid) {
-      await registrarFalhaLogin(user.id)
-      return NextResponse.json({ error: 'E-mail ou senha incorretos' }, { status: 401 })
-    }
-    // 🔐 23/09: 2ª etapa (TOTP) pra quem ativou. Código errado conta na mesma trava por conta.
+    if (!valid) return NextResponse.json({ error: 'E-mail ou senha incorretos' }, { status: 401 })   // já contou na reserva
+    // 🔐 23/09: 2ª etapa (TOTP) pra quem ativou. Código errado conta na mesma trava por conta (já reservado acima).
     const totp = totpDe(metaLogin)
     if (totp) {
       const cod = String(code || '').trim()
-      if (!cod) return NextResponse.json({ error: 'Digite o código do seu app autenticador', totpRequired: true }, { status: 401 })
-      if (!(await codigoTotpValido(totp.secret, cod))) {
-        await registrarFalhaLogin(user.id)
-        return NextResponse.json({ error: 'Código inválido', totpRequired: true }, { status: 401 })
+      if (!cod) {
+        await devolverTentativa(user.id, reserva)   // senha certa, código ainda não veio: não é erro
+        return NextResponse.json({ error: 'Digite o código do seu app autenticador', totpRequired: true }, { status: 401 })
       }
+      if (!(await codigoTotpValido(totp.secret, cod)))
+        return NextResponse.json({ error: 'Código inválido', totpRequired: true }, { status: 401 })
     }
-    if (lock.n) {
-      // zera só a chave loginLock (jsonb -), sem read-modify-write que apagaria totp gravado em paralelo
-      await prisma.$executeRaw`UPDATE "User" SET metadata = COALESCE(metadata, '{}'::jsonb) - 'loginLock' WHERE id = ${user.id}`.catch(() => {})
-    }
+    await zerarTrava(user.id)
 
     // 01/10: vencido / bloqueado / sem plano ENTRA (senha conferida) e cai na TELA DE PAGAMENTO — antes levava
     // um 403 no login e nunca via os planos. Toda rota de dados segue barrando (getSession → 401).
