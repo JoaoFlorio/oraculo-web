@@ -175,6 +175,18 @@ async function createBackendLicense(email: string, plan: string): Promise<string
 export async function GET(req: NextRequest) {
   const level = await clientsLevel(req)
   if (!level) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 })
+  // 🔒 13/12 (varredura 3): ?pedidosEmail=1 → pedidos de troca de e-mail do suporte esperando o ADMIN (só admin vê).
+  if (req.nextUrl.searchParams.get('pedidosEmail')) {
+    if (level !== 'admin') return NextResponse.json({ error: 'Não autorizado' }, { status: 403 })
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/license/admin-trocar-email/pedidos`, {
+        headers: { 'x-internal-key': process.env.INTERNAL_KEY || '' }, signal: AbortSignal.timeout(15_000), cache: 'no-store',
+      })
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) return NextResponse.json({ error: d?.error || 'Falha ao ler os pedidos.' }, { status: 502 })
+      return NextResponse.json({ pedidos: Array.isArray(d.pedidos) ? d.pedidos : [] })
+    } catch { return NextResponse.json({ error: 'Falha ao falar com o servidor.' }, { status: 502 }) }
+  }
   const users = await prisma.user.findMany({
     where: level === 'support' ? { role: 'client' } : undefined,   // support não vê admin/staff
     select: { id: true, name: true, email: true, phone: true, role: true, plan: true, active: true, expiresAt: true, createdAt: true, metadata: true },
@@ -354,19 +366,56 @@ export async function PATCH(req: NextRequest) {
 export async function PUT(req: NextRequest) {
   const level = await clientsLevel(req)
   if (!level) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 })
-  const { email, novoEmail } = await req.json()
-  if (!email) return NextResponse.json({ error: 'email obrigatório' }, { status: 400 })
+  const { email, novoEmail, pedidoId, decisao } = await req.json()
 
-  let user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } })
-  if (!user) return NextResponse.json({ error: 'Usuário não encontrado' }, { status: 404 })
+  // 🔒 13/12 (varredura 3): ADMIN decide um pedido de troca de e-mail aberto pelo suporte. Aprovar = troca de verdade
+  // (backend) e aí segue o fluxo normal abaixo: senha nova + acesso no e-mail NOVO. Recusar = nada muda.
+  let user: Awaited<ReturnType<typeof prisma.user.findUnique>> = null
+  if (pedidoId !== undefined) {
+    if (level !== 'admin') return NextResponse.json({ error: 'Só o admin aprova ou recusa troca de e-mail.' }, { status: 403 })
+    if (decisao !== 'aprovar' && decisao !== 'recusar') return NextResponse.json({ error: 'decisão inválida' }, { status: 400 })
+    const quem = await getClientsSession()
+    let r: Response
+    try {
+      r = await fetch(`${BACKEND_URL}/api/license/admin-trocar-email/decidir`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-internal-key': process.env.INTERNAL_KEY || '' },
+        body: JSON.stringify({ id: String(pedidoId), aprovar: decisao === 'aprovar', por: quem?.email || '?' }),
+        signal: AbortSignal.timeout(30_000),
+      })
+    } catch { return NextResponse.json({ error: 'Falha ao falar com o servidor. Nada foi trocado.' }, { status: 502 }) }
+    const d = await r.json().catch(() => ({}))
+    if (!r.ok || !d?.ok) return NextResponse.json({ error: d?.error || 'Não consegui decidir o pedido.' }, { status: r.status >= 400 ? r.status : 500 })
+    if (!d.aprovado) return NextResponse.json({ ok: true, recusado: true })
+    user = await prisma.user.findUnique({ where: { email: String(d.novo || '').toLowerCase() } })
+    if (!user) return NextResponse.json({ error: 'Conta não encontrada depois da troca.' }, { status: 500 })
+  } else {
+    if (!email) return NextResponse.json({ error: 'email obrigatório' }, { status: 400 })
+    user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } })
+    if (!user) return NextResponse.json({ error: 'Usuário não encontrado' }, { status: 404 })
+  }
 
-  // 11/11: TROCAR E-MAIL (cliente digitou errado na compra) — admin e suporte, SÓ de cliente. O backend troca em todas as
+  // 11/11: TROCAR E-MAIL (cliente digitou errado na compra) — SÓ de cliente. O backend troca em todas as
   // tabelas numa transação + guarda o apelido antigo→novo (a Greenn segue mandando o antigo na renovação) e avisa o João.
   // Depois segue o fluxo normal: senha nova + e-mail de acesso no endereço NOVO.
-  if (novoEmail !== undefined) {
+  // 🔒 13/12 (varredura 3, decisão do João): o SUPORTE não troca mais direto — abre um PEDIDO que só vale quando um admin
+  // aprova. Nesse passo nada de senha nova nem reenvio; o e-mail ANTIGO é avisado e a equipe recebe push. Admin segue direto.
+  if (novoEmail !== undefined && pedidoId === undefined) {
     if (level === 'internal') return NextResponse.json({ error: 'Troca de e-mail só por uma pessoa logada.' }, { status: 403 })
     if (user.role !== 'client') return NextResponse.json({ error: 'Só dá para trocar o e-mail de cliente.' }, { status: 403 })
     const quem = await getClientsSession()
+    if (level === 'support') {
+      let r: Response
+      try {
+        r = await fetch(`${BACKEND_URL}/api/license/admin-trocar-email/pedir`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-internal-key': process.env.INTERNAL_KEY || '' },
+          body: JSON.stringify({ antigo: user.email, novo: String(novoEmail || ''), por: quem?.email || '' }),
+          signal: AbortSignal.timeout(30_000),
+        })
+      } catch { return NextResponse.json({ error: 'Falha ao falar com o servidor. Nada foi pedido.' }, { status: 502 }) }
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok || !d?.ok) return NextResponse.json({ error: d?.error || 'Não consegui registrar o pedido.' }, { status: r.status >= 400 ? r.status : 500 })
+      return NextResponse.json({ ok: true, pendente: true, email: user.email, novoEmail: d.pedido?.novo, avisoEnviado: !!d.pedido?.aviso_enviado })
+    }
     let r: Response
     try {
       r = await fetch(`${BACKEND_URL}/api/license/admin-trocar-email`, {
@@ -396,9 +445,10 @@ export async function PUT(req: NextRequest) {
   // Gera nova senha e atualiza no banco
   const password = genPassword()
   const hash     = await bcrypt.hash(password, 12)
+  // 🔒 13/12 (varredura 3): senha reenviada mata o link de "esqueci a senha" pendente (senão ele redefinia a conta já corrigida).
   await prisma.user.update({
     where: { email: user.email },
-    data:  { password: hash },
+    data:  { password: hash, resetToken: null, resetTokenExpAt: null },
   })
   // 28/10 (varredura): senha nova derruba as sessões abertas (inclusive a de quem tivesse a senha antiga).
   await prisma.session.deleteMany({ where: { userId: user.id } }).catch(() => {})

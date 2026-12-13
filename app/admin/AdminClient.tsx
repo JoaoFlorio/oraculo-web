@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 
 /* ─── Tokens premium (grafite + ouro, identidade Oráculo) ─────────────────── */
 import CancelarNaGreenn from './CancelarNaGreenn'
+import PedidosTrocaEmail from './PedidosTrocaEmail'
 import { sairDaConta } from '@/lib/sairDaConta'
 
 // 05/10/2026: visual novo — mesma linguagem do site oraculojf.com e do login (obsidiana + ouro, Archivo/Instrument Sans).
@@ -567,6 +568,9 @@ export default function AdminClient({ role, name, previewData }: { role: string;
         {totpOpen && <TotpCard onClose={() => setTotpOpen(false)} />}
 
         {/* ═══ VISÃO GERAL ═══ */}
+        {/* 13/12: pedidos de troca de e-mail do suporte esperando o admin — some quando não há nada */}
+        {(tab === 'clients' || tab === 'overview') && isAdmin && !isPreview && <PedidosTrocaEmail C={C} />}
+
         {tab === 'overview' && (
           <>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
