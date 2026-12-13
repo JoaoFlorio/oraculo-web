@@ -3,6 +3,7 @@
 import type { Metadata } from 'next'
 import { Archivo, Instrument_Sans, JetBrains_Mono } from 'next/font/google'
 import Entrar from './Entrar'
+import AvisoCookies from '@/components/AvisoCookies'
 
 const display = Archivo({ subsets: ['latin'], axes: ['wdth'], variable: '--tg-display', display: 'swap' })
 const corpo = Instrument_Sans({ subsets: ['latin'], variable: '--tg-corpo', display: 'swap' })
@@ -17,6 +18,7 @@ export default function Page() {
   return (
     <div className={`${display.variable} ${corpo.variable} ${mono.variable}`}>
       <Entrar />
+      <AvisoCookies />
     </div>
   )
 }
