@@ -11,6 +11,8 @@ import VersionGuard from './VersionGuard'
 import AssistenteFab from './AssistenteFab'
 import VisualNovo from './VisualNovo'
 import CaraNova from './CaraNova'
+import PedidoParceiro from './PedidoParceiro'
+import { listarParceiros } from '@/lib/parceiros'
 import { classeFontesPainel } from './fontesPainel'
 
 // 06/10/2026 ~meio-dia (BRT): visual novo liberado pra todos. Conta criada depois disso já nasce nele.
@@ -71,11 +73,13 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   let needsTerms = false
   let jaNasceuNoNovo = false   // conta criada depois da troca de visual: não precisa do aviso "cara nova"
   let teste: { ate: string; creditos: number; origem?: string } | null = null   // teste grátis de 7 dias (05/10: origem 'oraculo' = sem cartão)
+  let pedidosParceiro: { id: string; nome: string; entraNoPainel: boolean }[] = []   // 13/12: Sellion/Mentoria pedindo acesso
   if (!user.role || user.role === 'client') {
     const u = await prisma.user.findUnique({ where: { id: user.id }, select: { metadata: true, createdAt: true } })
     if (u?.createdAt && u.createdAt.getTime() >= LIBERACAO_VISUAL_NOVO) jaNasceuNoNovo = true
     const meta = (u?.metadata ?? {}) as Record<string, any>
     needsTerms = meta.terms?.version !== TERMS_VERSION
+    pedidosParceiro = listarParceiros(meta).filter(p => p.estado === 'pendente').map(({ id, nome, entraNoPainel }) => ({ id, nome, entraNoPainel }))
     if (meta.teste?.ate && Date.parse(meta.teste.ate) > Date.now()) teste = { ate: String(meta.teste.ate), creditos: Number(meta.teste.creditos) || 10, ...(meta.teste.origem ? { origem: String(meta.teste.origem) } : {}) }
   }
 
@@ -97,6 +101,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       <AppInstall isAdmin={user.role === 'admin'} />
       {gestaoEnabled && <AssistenteFab />}
       {needsTerms && <TermsGate />}
+      {/* 13/12 (varredura 3): parceiro pediu acesso aos números — o cliente autoriza ou recusa (depois dos termos) */}
+      {!needsTerms && pedidosParceiro.length > 0 && <PedidoParceiro pedidos={pedidosParceiro} />}
     </div>
   )
 }

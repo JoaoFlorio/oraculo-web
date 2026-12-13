@@ -2,23 +2,23 @@ import { NextRequest, NextResponse } from 'next/server'
 export const dynamic = 'force-dynamic'
 import { createHash } from 'crypto'
 import { prisma } from '@/lib/db'
-import { createToken, COOKIE } from '@/lib/auth'
+import { createToken, COOKIE, ttlMsDe } from '@/lib/auth'
 
 // Consome o link de acesso único gerado pelo Sellion (backend /api/partner/impersonate)
 // e loga o operador COMO o cliente. O token é de uso único e curta duração; o
-// consentimento (User.metadata.partner_sellion) é reconferido aqui. Nada disso é
-// visível na área do cliente do Oráculo — é uma URL que o parceiro abre.
+// consentimento (User.metadata.partner_sellion) é reconferido aqui. Desde 13/12 o consentimento é dado pelo PRÓPRIO
+// cliente no painel (cartão do dashboard → /api/user/parceiros) e ele pode revogar no Meu perfil.
 // Redirect com Location RELATIVO — o backend do Railway enxerga o host interno
 // (localhost:8080), então montar URL absoluta a partir de req.url manda o browser
 // pro lugar errado. Location relativo o navegador resolve no domínio público.
-function redirect(path: string, cookie?: { value: string }): NextResponse {
+function redirect(path: string, cookie?: { value: string; maxAgeS: number }): NextResponse {
   const res = new NextResponse(null, { status: 307, headers: { Location: path } })
   if (cookie) {
     res.cookies.set(COOKIE, cookie.value, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
-      maxAge: 60 * 60 * 24 * 30,
+      maxAge: cookie.maxAgeS,
       path: '/',
     })
   }
@@ -45,15 +45,19 @@ export async function GET(req: NextRequest) {
   // Reconfere o consentimento e acha o cliente.
   const user = await prisma.user.findUnique({
     where: { email },
-    select: { id: true, active: true, metadata: true },
+    select: { id: true, active: true, metadata: true, role: true },
   })
   const consentiu = (user?.metadata as { partner_sellion?: boolean } | null)?.partner_sellion === true
   if (!user || !user.active || !consentiu) return falhar('Cliente não autorizou o acesso.')
+  // 13/12 (varredura 3): o parceiro só entra em conta de CLIENTE — admin/suporte/staff/demo ganhavam sessão de 30 dias
+  // sem 2FA por este link. O backend (/api/partner/impersonate) já recusa; aqui é a 2ª trava.
+  if (user.role !== 'client') return falhar('Este acesso vale só para contas de cliente.')
 
   // Uso único: marca consumido ANTES de criar a sessão.
   await prisma.$executeRaw`UPDATE partner_login SET used_at = now() WHERE token_hash = ${hash}`
 
-  const token = await createToken(user.id)
+  // Sessão com o papel real (o TTL sai dele, como no login normal).
+  const token = await createToken(user.id, user.role)
   // direto pro painel: a raiz do app agora leva pra página de vendas (oraculojf.com)
-  return redirect('/dashboard', { value: token })
+  return redirect('/dashboard', { value: token, maxAgeS: Math.floor(ttlMsDe(user.role) / 1000) })
 }
