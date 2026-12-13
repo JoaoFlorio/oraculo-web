@@ -24,6 +24,7 @@ import { useVisualNovo } from './ouro/useVisualNovo'
 import { NAV, NAV_GROUPS } from './navItens'
 import { useAppLoja, emAppLoja } from '@/lib/appLoja'
 import ExcluirConta from '../excluir-conta/ExcluirConta'
+import AcessoParceiros from './AcessoParceiros'
 import Treinamentos from './Treinamentos'
 import { CabecalhoOuro, BuscaOuro, RecursosOuro, VazioOuro, IcOuro } from './ouro/Ouro'
 import { sairDaConta } from '@/lib/sairDaConta'
@@ -2673,6 +2674,8 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
                         {pwMsg&&<div style={{fontSize:12.5,fontWeight:600,color:pwMsg.ok?'var(--ou-verde)':'var(--ou-verm)',marginTop:10}}>{pwMsg.text}</div>}
                         <button className="ouro-botao" onClick={changePassword} disabled={pwBusy} style={{width:'100%',marginTop:14}}>{pwBusy?'Salvando…':'Alterar senha'}</button>
                       </div>
+                      {/* 13/12 (varredura 3): quem vê os números (Sellion/Mentoria) + revogar — ver AcessoParceiros.tsx */}
+                      <AcessoParceiros/>
                       {/* 18/11: exigência da App Store / Google Play (e LGPD) — ver app/excluir-conta */}
                       <ExcluirConta/>
                     </div>
