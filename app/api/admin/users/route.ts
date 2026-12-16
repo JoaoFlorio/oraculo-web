@@ -397,35 +397,25 @@ export async function PUT(req: NextRequest) {
   // 11/11: TROCAR E-MAIL (cliente digitou errado na compra) — SÓ de cliente. O backend troca em todas as
   // tabelas numa transação + guarda o apelido antigo→novo (a Greenn segue mandando o antigo na renovação) e avisa o João.
   // Depois segue o fluxo normal: senha nova + e-mail de acesso no endereço NOVO.
-  // 🔒 13/12 (varredura 3, decisão do João): o SUPORTE não troca mais direto — abre um PEDIDO que só vale quando um admin
-  // aprova. Nesse passo nada de senha nova nem reenvio; o e-mail ANTIGO é avisado e a equipe recebe push. Admin segue direto.
+  // 16/12 (João): o SUPORTE volta a trocar direto, como o admin — o backend põe teto diário por pessoa, avisa o e-mail
+  // ANTIGO e registra quem trocou. (13/12 tinha virado pedido para o admin aprovar; os pedidos antigos seguem decidíveis.)
+  // Se o e-mail certo já tem conta e a do errado é só da compra (renovou com e-mail errado), o backend JUNTA as duas:
+  // aí NÃO gera senha nova — o cliente entra no e-mail certo com a senha que já usava.
   if (novoEmail !== undefined && pedidoId === undefined) {
     if (level === 'internal') return NextResponse.json({ error: 'Troca de e-mail só por uma pessoa logada.' }, { status: 403 })
     if (user.role !== 'client') return NextResponse.json({ error: 'Só dá para trocar o e-mail de cliente.' }, { status: 403 })
     const quem = await getClientsSession()
-    if (level === 'support') {
-      let r: Response
-      try {
-        r = await fetch(`${BACKEND_URL}/api/license/admin-trocar-email/pedir`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-internal-key': process.env.INTERNAL_KEY || '' },
-          body: JSON.stringify({ antigo: user.email, novo: String(novoEmail || ''), por: quem?.email || '' }),
-          signal: AbortSignal.timeout(30_000),
-        })
-      } catch { return NextResponse.json({ error: 'Falha ao falar com o servidor. Nada foi pedido.' }, { status: 502 }) }
-      const d = await r.json().catch(() => ({}))
-      if (!r.ok || !d?.ok) return NextResponse.json({ error: d?.error || 'Não consegui registrar o pedido.' }, { status: r.status >= 400 ? r.status : 500 })
-      return NextResponse.json({ ok: true, pendente: true, email: user.email, novoEmail: d.pedido?.novo, avisoEnviado: !!d.pedido?.aviso_enviado })
-    }
     let r: Response
     try {
       r = await fetch(`${BACKEND_URL}/api/license/admin-trocar-email`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-internal-key': process.env.INTERNAL_KEY || '' },
         body: JSON.stringify({ antigo: user.email, novo: String(novoEmail || ''), por: `${level}:${quem?.email || '?'}`, soCliente: true }),
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(90_000),
       })
     } catch { return NextResponse.json({ error: 'Falha ao falar com o servidor. Nada foi trocado.' }, { status: 502 }) }
     const d = await r.json().catch(() => ({}))
     if (!r.ok || !d?.ok) return NextResponse.json({ error: d?.error || 'Não consegui trocar o e-mail.' }, { status: r.status >= 400 ? r.status : 500 })
+    if (d.juntou) return NextResponse.json({ ok: true, juntou: true, email: d.novo })
     user = await prisma.user.findUnique({ where: { id: user.id } })
     if (!user) return NextResponse.json({ error: 'Conta não encontrada depois da troca.' }, { status: 500 })
   }

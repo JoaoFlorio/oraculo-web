@@ -70,19 +70,20 @@ export default function SupportClient({ name }: { name: string }) {
     setEnviando(null)
   }
 
-  // 11/11: cliente digitou o e-mail errado na compra. 13/12 (varredura 3, decisão do João): o suporte só PEDE a troca —
-  // ela vai para aprovação do admin; o e-mail antigo recebe um aviso. O acesso só vai para o e-mail novo depois da aprovação.
+  // 11/11: cliente digitou o e-mail errado na compra. 16/12 (João): o suporte troca DIRETO de novo (teto diário, aviso ao
+  // e-mail antigo e registro de quem trocou ficam no backend). Se o e-mail certo já tem conta (renovou com e-mail errado),
+  // as duas contas são JUNTADAS e o cliente entra no e-mail certo com a senha de sempre.
   async function trocarEmail(c: Cli) {
     const novo = (prompt(`E-mail CERTO de ${c.name || c.email}:\n(atual: ${c.email})`) || '').trim().toLowerCase()
     if (!novo) return
     if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(novo)) { setMsg({ text: 'Esse e-mail não parece válido.', ok: false }); return }
-    if (!confirm(`Pedir a troca do e-mail da conta:\n\n${c.email}\n→ ${novo}\n\nA troca vai para APROVAÇÃO do admin. O e-mail atual recebe um aviso do pedido. Depois de aprovada, o acesso (com senha nova) vai para o e-mail novo. Confira letra por letra.`)) return
+    if (!confirm(`Trocar o e-mail da conta:\n\n${c.email}\n→ ${novo}\n\nO acesso (com senha nova) vai para o e-mail novo e o e-mail atual recebe um aviso. Se o e-mail novo já tiver conta (cliente renovou com o e-mail errado), as duas contas são juntadas. Confira letra por letra.`)) return
     setEnviando(c.email); setMsg(null); setGerado(null)
     try {
       const r = await fetch('/api/admin/users', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: c.email, novoEmail: novo }) })
       const d = await r.json()
-      if (r.ok) setMsg({ text: d.pendente ? `Pedido enviado para aprovação do admin: ${c.email} → ${d.novoEmail || novo}. Quando for aprovado, o acesso vai para o e-mail novo. ✓` : `E-mail trocado para ${d.email || novo}. ✓`, ok: true })
-      else setMsg({ text: d.error || 'Erro ao pedir a troca do e-mail.', ok: false })
+      if (r.ok) setMsg({ text: d.juntou ? `Contas juntadas: a compra de ${c.email} foi para ${d.email || novo}. O cliente entra no e-mail certo com a senha que já usava. ✓` : `E-mail trocado para ${d.email || novo}. O acesso com senha nova foi para o e-mail novo. ✓`, ok: true })
+      else setMsg({ text: d.error || 'Erro ao trocar o e-mail.', ok: false })
     } catch { setMsg({ text: 'Falha de conexão.', ok: false }) }
     setEnviando(null)
   }
@@ -246,7 +247,7 @@ export default function SupportClient({ name }: { name: string }) {
                           style={{ background: 'rgba(240,180,41,0.08)', border: '1px solid rgba(240,180,41,0.3)', color: C.gold, fontSize: 11, padding: '5px 12px', borderRadius: 7, cursor: enviando === c.email ? 'default' : 'pointer', fontFamily: 'inherit', fontWeight: 600, opacity: enviando === c.email ? 0.5 : 1 }}>
                           {enviando === c.email ? 'Enviando…' : 'Reenviar senha'}
                         </button>
-                        <button onClick={() => trocarEmail(c)} disabled={enviando === c.email} title="O cliente digitou o e-mail errado na compra. A troca vai para aprovação do admin."
+                        <button onClick={() => trocarEmail(c)} disabled={enviando === c.email} title="O cliente digitou o e-mail errado na compra. Troca na hora; se o e-mail certo já tiver conta, junta as duas."
                           style={{ marginLeft: 6, background: 'rgba(94,155,224,0.08)', border: '1px solid rgba(94,155,224,0.3)', color: '#5E9BE0', fontSize: 11, padding: '5px 12px', borderRadius: 7, cursor: enviando === c.email ? 'default' : 'pointer', fontFamily: 'inherit', fontWeight: 600, opacity: enviando === c.email ? 0.5 : 1 }}>
                           Pedir troca de e-mail
                         </button>
@@ -264,7 +265,7 @@ export default function SupportClient({ name }: { name: string }) {
             </table>
           </div>
         </div>
-        <div style={{ fontSize: 11, color: C.t3, marginTop: 14, textAlign: 'center' }}>Você pode criar clientes, passar cliente para o vitalício, reenviar senha e pedir a correção de e-mail digitado errado (a troca vai para aprovação do admin). Vendas e faturamento ficam só com o admin.</div>
+        <div style={{ fontSize: 11, color: C.t3, marginTop: 14, textAlign: 'center' }}>Você pode criar clientes, passar cliente para o vitalício, reenviar senha e corrigir e-mail digitado errado na compra. Vendas e faturamento ficam só com o admin.</div>
       </div>
     </div>
   )

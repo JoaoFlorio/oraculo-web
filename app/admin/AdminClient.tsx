@@ -298,7 +298,8 @@ export default function AdminClient({ role, name, previewData }: { role: string;
     setMsg(null); setCreated(null)
     const r = await fetch('/api/admin/users', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, novoEmail: novo }) })
     const d = await r.json().catch(() => ({}))
-    if (r.ok) { setCreated({ email: d.email || novo, action: 'resent', password: d.password, licenseKey: d.licenseKey }); setMsg({ text: `E-mail trocado: ${email} → ${d.email || novo}`, ok: true }); await load() }
+    if (r.ok && d.juntou) { setMsg({ text: `Contas juntadas: a compra de ${email} foi para ${d.email || novo} (senha de sempre).`, ok: true }); await load() }
+    else if (r.ok) { setCreated({ email: d.email || novo, action: 'resent', password: d.password, licenseKey: d.licenseKey }); setMsg({ text: `E-mail trocado: ${email} → ${d.email || novo}`, ok: true }); await load() }
     else setMsg({ text: d.error || 'Erro ao trocar o e-mail', ok: false })
   }
   async function addStaff(e: React.FormEvent) {
