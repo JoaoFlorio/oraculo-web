@@ -27,6 +27,10 @@ export async function POST(req: NextRequest) {
 
     // Sempre retorna sucesso para não revelar se o email existe
     if (!user) { await piso(); return NextResponse.json({ ok: true }) }
+    // 🔒 16/12 (auditoria): sem teto por conta, alguém de fora inundava a caixa do cliente de e-mails de redefinição
+    // (o limite do proxy é por IP). Pedido repetido em menos de 5 min reaproveita o link já enviado — mesma resposta.
+    const enviadoHa = user.resetTokenExpAt ? Date.now() - (user.resetTokenExpAt.getTime() - 60 * 60 * 1000) : Infinity
+    if (user.resetToken && enviadoHa >= 0 && enviadoHa < 5 * 60 * 1000) { await piso(); return NextResponse.json({ ok: true }) }
 
     // Gera token único com validade de 1 hora
     const token = crypto.randomBytes(32).toString('hex')

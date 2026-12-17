@@ -414,6 +414,8 @@ export async function PUT(req: NextRequest) {
       })
     } catch { return NextResponse.json({ error: 'Falha ao falar com o servidor. Nada foi trocado.' }, { status: 502 }) }
     const d = await r.json().catch(() => ({}))
+    // 16/12 (auditoria): conta com Amazon/ML conectado → o backend registrou um PEDIDO para o admin aprovar (nada trocado).
+    if (r.status === 202 && d?.pedido) return NextResponse.json({ ok: true, pedido: true, mensagem: String(d.error || 'Troca enviada para o João aprovar.') })
     if (!r.ok || !d?.ok) return NextResponse.json({ error: d?.error || 'Não consegui trocar o e-mail.' }, { status: r.status >= 400 ? r.status : 500 })
     if (d.juntou) return NextResponse.json({ ok: true, juntou: true, email: d.novo })
     user = await prisma.user.findUnique({ where: { id: user.id } })

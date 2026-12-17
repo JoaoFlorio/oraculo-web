@@ -77,12 +77,13 @@ export default function SupportClient({ name }: { name: string }) {
     const novo = (prompt(`E-mail CERTO de ${c.name || c.email}:\n(atual: ${c.email})`) || '').trim().toLowerCase()
     if (!novo) return
     if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(novo)) { setMsg({ text: 'Esse e-mail não parece válido.', ok: false }); return }
-    if (!confirm(`Trocar o e-mail da conta:\n\n${c.email}\n→ ${novo}\n\nO acesso (com senha nova) vai para o e-mail novo e o e-mail atual recebe um aviso. Se o e-mail novo já tiver conta (cliente renovou com o e-mail errado), as duas contas são juntadas. Confira letra por letra.`)) return
+    if (!confirm(`Trocar o e-mail da conta:\n\n${c.email}\n→ ${novo}\n\nO acesso (com senha nova) vai para o e-mail novo e o e-mail atual recebe um aviso. Se a conta tiver Amazon ou Mercado Livre conectado, a troca vai para o João aprovar. Se o e-mail novo já tiver conta (cliente renovou com o e-mail errado), as duas contas são juntadas. Confira letra por letra.`)) return
     setEnviando(c.email); setMsg(null); setGerado(null)
     try {
       const r = await fetch('/api/admin/users', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: c.email, novoEmail: novo }) })
       const d = await r.json()
-      if (r.ok) setMsg({ text: d.juntou ? `Contas juntadas: a compra de ${c.email} foi para ${d.email || novo}. O cliente entra no e-mail certo com a senha que já usava. ✓` : `E-mail trocado para ${d.email || novo}. O acesso com senha nova foi para o e-mail novo. ✓`, ok: true })
+      if (r.ok && d.pedido) setMsg({ text: `⏳ ${d.mensagem}`, ok: true })
+      else if (r.ok) setMsg({ text: d.juntou ? `Contas juntadas: a compra de ${c.email} foi para ${d.email || novo}. O cliente entra no e-mail certo com a senha que já usava. ✓` : `E-mail trocado para ${d.email || novo}. O acesso com senha nova foi para o e-mail novo. ✓`, ok: true })
       else setMsg({ text: d.error || 'Erro ao trocar o e-mail.', ok: false })
     } catch { setMsg({ text: 'Falha de conexão.', ok: false }) }
     setEnviando(null)
