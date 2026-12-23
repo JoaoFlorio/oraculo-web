@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 export const dynamic = 'force-dynamic'
 import { createHash } from 'crypto'
 import { prisma } from '@/lib/db'
-import { createToken, COOKIE, ttlMsDe } from '@/lib/auth'
+import { createPartnerToken, COOKIE } from '@/lib/auth'
+import { TTL_PARCEIRO_MS } from '@/lib/sessaoParceiro'
 
 // Consome o link de acesso único gerado pelo Sellion (backend /api/partner/impersonate)
 // e loga o operador COMO o cliente. O token é de uso único e curta duração; o
@@ -34,11 +35,12 @@ export async function GET(req: NextRequest) {
 
   const hash = createHash('sha256').update(t).digest('hex')
 
-  // Token de uso único, não expirado.
+  // 23/12: uso único de verdade — confere e queima o link no MESMO comando. Com dois cliques juntos, o Postgres
+  // serializa os UPDATEs na linha e só um deles recebe o e-mail de volta (antes era SELECT e depois UPDATE).
   const rows = await prisma.$queryRaw<{ email: string }[]>`
-    SELECT email FROM partner_login
+    UPDATE partner_login SET used_at = now()
     WHERE token_hash = ${hash} AND used_at IS NULL AND expires_at > now()
-    LIMIT 1`
+    RETURNING email`
   const email = rows[0]?.email
   if (!email) return falhar('Link expirado ou já usado.')
 
@@ -53,11 +55,8 @@ export async function GET(req: NextRequest) {
   // sem 2FA por este link. O backend (/api/partner/impersonate) já recusa; aqui é a 2ª trava.
   if (user.role !== 'client') return falhar('Este acesso vale só para contas de cliente.')
 
-  // Uso único: marca consumido ANTES de criar a sessão.
-  await prisma.$executeRaw`UPDATE partner_login SET used_at = now() WHERE token_hash = ${hash}`
-
-  // Sessão com o papel real (o TTL sai dele, como no login normal).
-  const token = await createToken(user.id, user.role)
+  // 23/12: sessão marcada como de parceiro (12 h, não renova, cai quando o cliente revoga) — ver lib/sessaoParceiro.ts.
+  const token = await createPartnerToken(user.id, 'sellion')
   // direto pro painel: a raiz do app agora leva pra página de vendas (oraculojf.com)
-  return redirect('/dashboard', { value: token, maxAgeS: Math.floor(ttlMsDe(user.role) / 1000) })
+  return redirect('/dashboard', { value: token, maxAgeS: TTL_PARCEIRO_MS / 1000 })
 }

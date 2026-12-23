@@ -31,6 +31,7 @@ export default function Avaliacoes({ t }: { t: Tema }) {
   const [salvando, setSalvando] = useState(false)
   const [erro, setErro] = useState<string | null>(null)
 
+  const [vez, setVez] = useState(0)
   useEffect(() => {
     let vivo = true
     fetch('/api/avaliacoes', { cache: 'no-store' })
@@ -38,14 +39,14 @@ export default function Avaliacoes({ t }: { t: Tema }) {
       .then(({ ok, d }) => { if (!vivo) return; if (ok && d) { setE(d); setErro(null) } else setErro('Não consegui carregar agora. Tente de novo em instantes.') })
       .catch(() => { if (vivo) setErro('Não consegui carregar agora. Tente de novo em instantes.') })
     return () => { vivo = false }
-  }, [])
+  }, [vez])
 
   const definir = async (ligado: boolean) => {
     setSalvando(true)
     try {
       const r = await fetch('/api/avaliacoes', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ligado }) })
-      const d = await r.json()
-      if (!r.ok) throw new Error(d?.error || 'falha')
+      const d = await r.json().catch(() => null)
+      if (!r.ok || !d) throw new Error(d?.error || 'falha')
       setE(d); setConfirmar(false); setErro(null)
     } catch (x) { setErro(x instanceof Error && x.message !== 'falha' ? x.message : 'Não consegui salvar. Tente de novo.') }
     finally { setSalvando(false) }
@@ -56,7 +57,12 @@ export default function Avaliacoes({ t }: { t: Tema }) {
   const corDe = (c: 'grn' | 'gold' | 't3' | 'red') => t[c]
   const escuro = t.dark ? '#1c1606' : '#3a2a05'
 
-  if (erro && !e) return <div style={{ ...caixa, color: t.t2, fontSize: 13 }}>{erro}</div>
+  if (erro && !e) return (
+    <div role="alert" style={{ ...caixa, color: t.t2, fontSize: 13, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' as const }}>
+      <span style={{ flex: 1, minWidth: 200 }}>{erro}</span>
+      <button onClick={() => { setErro(null); setVez(v => v + 1) }} style={btn(t.gold, escuro)}>Tentar de novo</button>
+    </div>
+  )
   if (!e) return <div style={{ ...caixa, color: t.t3, fontSize: 13 }}>Carregando…</div>
   if (!e.conectado) return <div style={{ ...caixa, color: t.t2, fontSize: 13 }}>Conecte sua conta da Amazon pra pedir avaliação dos seus pedidos automaticamente.</div>
 

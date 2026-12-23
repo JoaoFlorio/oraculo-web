@@ -35,6 +35,8 @@ const TRAVADO = () => NextResponse.json({ error: 'Muitas tentativas. Tente de no
 export async function POST(req: NextRequest) {
   const user = await getSession()
   if (!user) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 })
+  // 23/12: parceiro dentro da conta não liga nem troca o 2FA — trancaria o dono para fora.
+  if (user.parceiro) return NextResponse.json({ error: 'Só o dono da conta pode mexer na verificação em duas etapas.' }, { status: 403 })
   const b = await req.json().catch(() => ({}))
   const acao = String(b?.acao || '')
   const travaAte = await prisma.$queryRaw<{ ate: bigint | null }[]>`SELECT (metadata->'loginLock'->>'until')::bigint AS ate FROM "User" WHERE id = ${user.id}`.catch(() => [])

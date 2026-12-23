@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic'
 import { prisma } from '@/lib/db'
 import { Resend } from 'resend'
 import crypto from 'crypto'
+import { escaparHtml } from '@/lib/escaparHtml'
 
 export async function POST(req: NextRequest) {
   const resend   = new Resend(process.env.RESEND_API_KEY)
@@ -67,7 +68,7 @@ export async function POST(req: NextRequest) {
         <tr><td style="padding:36px 40px">
           <h2 style="color:#F2F2FC;font-size:18px;font-weight:700;margin:0 0 12px">Redefinição de senha</h2>
           <p style="color:#A0A0C8;font-size:14px;line-height:1.6;margin:0 0 28px">
-            Olá, <strong style="color:#F2F2FC">${user.name}</strong>!<br><br>
+            Olá, <strong style="color:#F2F2FC">${escaparHtml(user.name)}</strong>!<br><br>
             Recebemos uma solicitação para redefinir a senha da sua conta no ORÁCULO.
             Clique no botão abaixo para criar uma nova senha.
           </p>

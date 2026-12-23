@@ -3,6 +3,9 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { SeloAmazon, SeloML } from './SelosMarketplace'
 import CarregandoDados, { AvisoIsencao } from './CarregandoDados'
 import { totaisDoPeriodo, lucroDoPeriodo, type AjustePedido } from '@/lib/margemProduto'
+import { lerPreferencia } from '@/lib/preferencias'
+import { situacaoLoja, coberturaDeCusto, type SituacaoLoja } from '@/lib/somaLojas'
+import { AvisoErro } from '@/lib/AvisoSalvo'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Visão CONSOLIDADA (Amazon + Mercado Livre somados) — no MESMO layout da Gestão
@@ -54,7 +57,7 @@ function Kpi({ label, valor, cor, ajuda }: { label: string; valor: string; cor: 
           style={{ position: 'absolute' as const, top: 30, right: 6, left: 6, zIndex: 30, background: T.modal, border: `1px solid ${T.line2}`, borderRadius: 10, padding: '10px 12px', fontSize: 11, color: T.t2, lineHeight: 1.55, textAlign: 'left' as const, boxShadow: '0 8px 24px rgba(0,0,0,0.35)' }}>{ajuda}</div>
       )}
       <div style={{ fontSize: 12.5, color: T.t2, fontWeight: 500, marginBottom: 9, lineHeight: 1.25 }}>{label}</div>
-      <div style={{ fontWeight: 700, fontSize: 25, letterSpacing: '-0.01em', color: T.t1, fontVariantNumeric: 'tabular-nums' as const }}>{valor}</div>
+      <div style={{ fontWeight: 700, fontSize: valor.length > 13 ? 'clamp(13px, 3.9vw, 25px)' : 'clamp(15px, 4.6vw, 25px)', letterSpacing: '-0.01em', color: T.t1, fontVariantNumeric: 'tabular-nums' as const }}>{valor}</div>
     </div>
   )
 }
@@ -87,6 +90,16 @@ function BarraSplit({ amz, ml }: { amz: number; ml: number }) {
   )
 }
 
+/** Lê a loja e diz se respondeu, se está desconectada ou se deu erro (23/12: antes o erro virava "não conectada"). */
+async function lerLoja(url: string): Promise<{ situacao: SituacaoLoja; dados: any }> {
+  try {
+    const r = await fetch(url)
+    const dados = await r.json()
+    const situacao = situacaoLoja(r.ok, dados)
+    return { situacao, dados: situacao === 'ok' ? dados : null }
+  } catch { return { situacao: 'erro', dados: null } }
+}
+
 const PER = [{ d: 0, l: 'Hoje', w: 'today' }, { d: 7, l: '7 dias', w: '7d' }, { d: 15, l: '15 dias', w: '15d' }, { d: 30, l: '30 dias', w: '30d' }]
 
 export default function GestaoConsolidada() {
@@ -98,27 +111,29 @@ export default function GestaoConsolidada() {
   const [aliquota, setAliquota] = useState(0)
   const [ajustes, setAjustes] = useState<AjustePedido[]>([])
   const [loading, setLoading] = useState(true)
+  const [sitAmz, setSitAmz] = useState<SituacaoLoja>('ok')
+  const [sitMl, setSitMl] = useState<SituacaoLoja>('ok')
+  const [custosEstado, setCustosEstado] = useState<'lendo' | 'ok' | 'erro'>('lendo')
 
   // Custos/imposto da Amazon (mesmas chaves que o GestaoHub lê).
-  useEffect(() => {
-    Promise.all([
-      fetch('/api/user/metadata?key=gestao_cmv').then(r => r.json()).catch(() => null),
-      fetch('/api/user/metadata?key=gestao_extras').then(r => r.json()).catch(() => null),
-      fetch('/api/user/metadata?key=gestao_imposto').then(r => r.json()).catch(() => null),
-      fetch('/api/user/metadata?key=gestao_ajustes').then(r => r.json()).catch(() => null),
-    ]).then(([c, e, i, aj]) => {
-      const cmv = (c?.value && typeof c.value === 'object') ? c.value : {}
-      const ext = (e?.value && typeof e.value === 'object') ? e.value : {}
-      const merged: Record<string, number> = {}
-      for (const sku of new Set([...Object.keys(cmv), ...Object.keys(ext)])) {
-        const soma = (Number(cmv[sku]) || 0) + (Number(ext[sku]) || 0)
-        if (soma > 0) merged[sku] = soma
-      }
-      setCustos(merged)
-      const v = Number(i?.value); if (isFinite(v) && v > 0) setAliquota(v)
-      if (Array.isArray(aj?.value)) setAjustes(aj.value)
-    }).catch(() => {})
+  // 23/12: se qualquer leitura falhar, o lucro fica "—" (antes os custos viravam zero e o lucro subia).
+  const lerCustos = useCallback(async () => {
+    setCustosEstado('lendo')
+    const [c, e, i, aj] = await Promise.all(['gestao_cmv', 'gestao_extras', 'gestao_imposto', 'gestao_ajustes'].map(k => lerPreferencia(k)))
+    if (!c.ok || !e.ok || !i.ok || !aj.ok) { setCustosEstado('erro'); return }
+    const mapa = (v: unknown) => (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
+    const cmv = mapa(c.valor), ext = mapa(e.valor)
+    const merged: Record<string, number> = {}
+    for (const sku of new Set([...Object.keys(cmv), ...Object.keys(ext)])) {
+      const soma = (Number(cmv[sku]) || 0) + (Number(ext[sku]) || 0)
+      if (soma > 0) merged[sku] = soma
+    }
+    setCustos(merged)
+    const v = Number(i.valor); setAliquota(isFinite(v) && v > 0 ? v : 0)
+    setAjustes(Array.isArray(aj.valor) ? aj.valor as AjustePedido[] : [])
+    setCustosEstado('ok')
   }, [])
+  useEffect(() => { void lerCustos() }, [lerCustos])
 
   // 29/09: número guardado velho (stale) → mostra "Atualizando…" e busca a Amazon de novo até chegar o novo.
   const geracao = useRef(0)
@@ -133,21 +148,22 @@ export default function GestaoConsolidada() {
     const from = d === 0 ? meiaNoiteBR : new Date(meiaNoiteBR.getTime() - (d - 1) * 86400_000)
     const fromISO = from.toISOString(), toISO = agora.toISOString()
     const win = PER.find(p => p.d === d)?.w || '30d'
-    const [a, m, ad] = await Promise.all([
+    const [ra, rm, ad] = await Promise.all([
       // 29/09: data E HORA (igual à aba Amazon). Só a data fazia o "Hoje" virar janela vazia (R$ 0,00)
       // e os outros períodos perderem as vendas de hoje.
-      fetch(`/api/amazon/finance?from=${encodeURIComponent(fromISO)}&to=${encodeURIComponent(toISO)}`).then(r => r.json()).catch(() => null),
-      fetch(`/api/ml/gestao/dre?from=${encodeURIComponent(fromISO)}&to=${encodeURIComponent(toISO)}`).then(r => r.json()).catch(() => null),
-      fetch(`/api/ads/report?window=${win}&from=${encodeURIComponent(fromISO)}&to=${encodeURIComponent(toISO)}`).then(r => r.json()).catch(() => null),
+      lerLoja(`/api/amazon/finance?from=${encodeURIComponent(fromISO)}&to=${encodeURIComponent(toISO)}`),
+      lerLoja(`/api/ml/gestao/dre?from=${encodeURIComponent(fromISO)}&to=${encodeURIComponent(toISO)}`),
+      fetch(`/api/ads/report?window=${win}&from=${encodeURIComponent(fromISO)}&to=${encodeURIComponent(toISO)}`).then(async r => r.ok ? await r.json() : null).catch(() => null),
     ])
     if (minha !== geracao.current) return   // trocou de período no meio
-    setAmz(a); setMl(m); setAds(ad); setLoading(false)
+    const a = ra.dados
+    setAmz(a); setMl(rm.dados); setSitAmz(ra.situacao); setSitMl(rm.situacao); setAds(ad); setLoading(false)
     // Número da Amazon ainda velho: rebusca a cada 5s (até ~2 min) sem piscar a tela.
     for (let i = 0; a?.stale && i < 48; i++) {
       await new Promise(r => setTimeout(r, 5000))
       if (minha !== geracao.current) return
       const agora2 = new Date().toISOString()
-      const novo = await fetch(`/api/amazon/finance?from=${encodeURIComponent(fromISO)}&to=${encodeURIComponent(agora2)}`).then(r => r.json()).catch(() => null)
+      const novo = (await lerLoja(`/api/amazon/finance?from=${encodeURIComponent(fromISO)}&to=${encodeURIComponent(agora2)}`)).dados   // falhou → tenta de novo na próxima volta
       if (minha !== geracao.current) return
       if (novo?.linhas) { setAmz(novo); if (!novo.stale) break }
     }
@@ -160,7 +176,7 @@ export default function GestaoConsolidada() {
 
   // ── Lado AMAZON pela FONTE ÚNICA (mesma conta do GestaoHub) ────────────────
   const amzCalc = useMemo(() => {
-    if (!amzOn) return { fat: 0, liq: 0, vendas: 0, unid: 0, cmv: 0, imposto: 0, lucro: 0, temCusto: false }
+    if (!amzOn) return { fat: 0, liq: 0, vendas: 0, unid: 0, cmv: 0, imposto: 0, lucro: 0, temCusto: false, receitaSemCusto: 0 }
     const linhas = amz?.linhas || {}
     const t = totaisDoPeriodo(linhas, amz?.produtos || [], amz?.reembolsos, custos, aliquota, ajustes,
       { from: amz?.period?.from, to: amz?.period?.to })
@@ -175,7 +191,7 @@ export default function GestaoConsolidada() {
       unid: Math.max(0, (amz?.unidades || 0) - (amz?.reembolsos || []).reduce((s: number, r: any) => s + Math.abs(r.units || 0), 0)),
       cmv: t.cmv, imposto: t.imposto,
       lucro: lucroDoPeriodo(liq, { cmv: t.cmv, imposto: t.imposto, credito: t.credito, custoEventual: t.custoEventual, armazenagem: t.armazenagem }),
-      temCusto: t.cmv > 0,
+      temCusto: t.cmv > 0, receitaSemCusto: t.receitaSemCusto,
     }
   }, [amzOn, amz, custos, aliquota, ajustes])
 
@@ -189,6 +205,7 @@ export default function GestaoConsolidada() {
     imposto: mlOn ? (ml?.imposto || 0) : 0,
     lucro: mlOn ? (ml?.lucroFinal || 0) : 0,
     temCusto: mlOn ? (ml?.cmv || 0) > 0 : false,
+    receitaSemCusto: mlOn ? (Number(ml?.receitaSemCusto) || 0) : 0,
     ads: mlOn && ml?.adsConnected ? (ml?.ads ?? null) : null,
   }
 
@@ -200,7 +217,15 @@ export default function GestaoConsolidada() {
   const cmv = amzCalc.cmv + mlCalc.cmv
   const lucroBruto = amzCalc.lucro + mlCalc.lucro
   const ticket = vendas > 0 ? fat / vendas : 0
-  const temCusto = amzCalc.temCusto || mlCalc.temCusto
+  // 23/12: custo em TODA loja com venda (era "ou": o líquido inteiro da loja sem custo virava lucro).
+  const cobertura = coberturaDeCusto([
+    ...(amzOn ? [{ nome: 'Amazon', faturamento: amzCalc.fat, temCusto: amzCalc.temCusto, receitaSemCusto: amzCalc.receitaSemCusto }] : []),
+    ...(mlOn ? [{ nome: 'Mercado Livre', faturamento: mlCalc.fat, temCusto: mlCalc.temCusto, receitaSemCusto: mlCalc.receitaSemCusto }] : []),
+  ])
+  const falhas = [...(sitAmz === 'erro' ? ['a Amazon'] : []), ...(sitMl === 'erro' ? ['o Mercado Livre'] : [])]
+  const completo = falhas.length === 0            // faltou uma loja → nenhum total é mostrado
+  const temCusto = completo && custosEstado === 'ok' && cobertura.podeSomarLucro
+  const soma = (v: string) => completo ? v : '—'
   const margem = fat > 0 ? lucroBruto / fat * 100 : 0
   const roi = cmv > 0 ? lucroBruto / cmv * 100 : 0
 
@@ -232,7 +257,7 @@ export default function GestaoConsolidada() {
   ].sort((a, b) => b.receita - a.receita)
 
   const ADS_TIP = 'Soma o gasto de anúncio das duas lojas. Fica "—" enquanto alguma loja conectada não tiver gasto medido — meia soma seria um número errado com cara de certo.'
-  const CUSTO_TIP = 'Precisa do custo dos produtos cadastrado (em Gerenciamento, em cada loja). Sem custo em nenhuma das duas, fica "—".'
+  const CUSTO_TIP = 'Precisa do custo dos produtos cadastrado (em Gerenciamento, em cada loja). Se uma loja com venda não tiver custo, fica "—".'
 
   return (
     <div style={{ maxWidth: 1240, margin: '0 auto', width: '100%', paddingTop: 16 }}>
@@ -261,7 +286,25 @@ export default function GestaoConsolidada() {
       {!loading && (
         <div style={{ opacity: amz?.stale ? 0.4 : 1, transition: 'opacity .3s' }}>
           <AvisoIsencao isencao={amz?.isencaoTarifas} cores={{ gold: T.gold, t1: T.t1, t2: T.t2, t3: T.t3, card: T.card, line: T.line }} />
-          {(!amzOn || !mlOn) && (
+          {falhas.length > 0 && (
+            <AvisoErro onAcao={() => void carregar(dias)}><strong style={{ color: T.t1 }}>Não consegui ler {falhas.join(' nem ')} agora.</strong> O total ficaria incompleto, então ele não é mostrado. Sua conexão não mudou.</AvisoErro>
+          )}
+          {custosEstado === 'erro' && (
+            <AvisoErro onAcao={() => void lerCustos()}><strong style={{ color: T.t1 }}>Não consegui carregar seus custos.</strong> Lucro e margem ficam em “—” até carregar. Nada foi apagado.</AvisoErro>
+          )}
+          {completo && custosEstado === 'ok' && cobertura.receitaSemCusto > 0 && (
+            <div role="status" style={{ fontSize: 11.5, color: T.t2, lineHeight: 1.5, background: tint(T.a, 8), border: `1px solid ${tint(T.a, 25)}`, borderRadius: 10, padding: '9px 13px', marginBottom: 14 }}>
+              {cobertura.lojasSemCusto.length > 0
+                ? <><strong style={{ color: T.t1 }}>Falta o custo dos produtos: {cobertura.lojasSemCusto.join(' e ')}.</strong> São {brl(cobertura.receitaSemCusto)} vendidos sem custo. O lucro somado aparece quando você preencher em Gerenciamento.</>
+                : <><strong style={{ color: T.t1 }}>{brl(cobertura.receitaSemCusto)} vendidos sem custo informado.</strong> O lucro real é menor do que o mostrado. Complete em Gerenciamento.</>}
+            </div>
+          )}
+          {amzOn && amz?.extrasParciais && (
+            <div role="status" style={{ fontSize: 11.5, color: T.t2, lineHeight: 1.5, background: tint(T.a, 8), border: `1px solid ${tint(T.a, 25)}`, borderRadius: 10, padding: '9px 13px', marginBottom: 14 }}>
+              <strong style={{ color: T.t1 }}>Extrato da Amazon ainda incompleto neste período.</strong> Devoluções, armazenagem e taxas podem estar faltando.
+            </div>
+          )}
+          {completo && (!amzOn || !mlOn) && (
             <div style={{ fontSize: 11.5, color: T.t3, background: tint(T.a, 8), border: `1px solid ${tint(T.a, 25)}`, borderRadius: 10, padding: '9px 13px', marginBottom: 14 }}>
               {!amzOn && !mlOn ? 'Nenhuma loja conectada ainda — conecte a Amazon ou o Mercado Livre para ver a visão somada.'
                 : !mlOn ? 'Só a Amazon está nesta soma. Conecte o Mercado Livre na aba da loja para ver as duas juntas.'
@@ -270,17 +313,17 @@ export default function GestaoConsolidada() {
           )}
 
           {/* O MESMO grid de 12 KPIs da Gestão Amazon — agora somando as duas lojas */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 13, marginBottom: 16 }}>
-            <Kpi label="Faturamento" valor={brl(fat)} cor={T.pur} ajuda="Tudo que você vendeu no período nas duas lojas somadas." />
-            <Kpi label="Líq. dos Marketplaces" valor={brl(liq)} cor={T.blue} ajuda="O que sobra da venda depois da parte de cada marketplace (comissões, tarifas, FBA e envios). Antes de imposto, CMV e Ads." />
+          <div className="ora-kpis" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 13, marginBottom: 16 }}>
+            <Kpi label="Faturamento" valor={soma(brl(fat))} cor={T.pur} ajuda="Tudo que você vendeu no período nas duas lojas somadas." />
+            <Kpi label="Líq. dos Marketplaces" valor={soma(brl(liq))} cor={T.blue} ajuda="O que sobra da venda depois da parte de cada marketplace (comissões, tarifas, FBA e envios). Antes de imposto, CMV e Ads." />
             <Kpi label="Lucro Bruto" valor={temCusto ? brl(lucroBruto) : '—'} cor={T.g} ajuda={`Líquido dos marketplaces − imposto − CMV das duas lojas. ${CUSTO_TIP}`} />
             <Kpi label="Margem" valor={temCusto ? pc(margem) : '—'} cor={T.g} ajuda="Lucro Bruto ÷ faturamento somado." />
-            <Kpi label="Número de Vendas" valor={String(vendas)} cor={T.blue} ajuda="Pedidos das duas lojas no período (cancelados fora)." />
-            <Kpi label="Número de Unidades Vendidas" valor={String(unid)} cor={T.blue} ajuda="Unidades líquidas das duas lojas — a mesma contagem que o CMV usa." />
-            <Kpi label="Ticket Médio" valor={brl(ticket)} cor={T.g} ajuda="Faturamento somado ÷ número de vendas somado." />
+            <Kpi label="Número de Vendas" valor={soma(String(vendas))} cor={T.blue} ajuda="Pedidos das duas lojas no período (cancelados fora)." />
+            <Kpi label="Número de Unidades Vendidas" valor={soma(String(unid))} cor={T.blue} ajuda="Unidades líquidas das duas lojas — a mesma contagem que o CMV usa." />
+            <Kpi label="Ticket Médio" valor={soma(brl(ticket))} cor={T.g} ajuda="Faturamento somado ÷ número de vendas somado." />
             <Kpi label="Retorno Sobre Investimento" valor={temCusto ? pc(roi) : '—'} cor={T.g} ajuda="Lucro Bruto ÷ CMV. Quanto cada real investido em mercadoria devolveu, nas duas lojas." />
-            <Kpi label="Valor em Ads" valor={adsTot == null ? '—' : brl(adsTot)} cor={T.g} ajuda={ADS_TIP} />
-            <Kpi label="TACOS" valor={tacos == null ? '—' : pc(tacos)} cor={T.g} ajuda="Ads somado ÷ faturamento somado." />
+            <Kpi label="Valor em Ads" valor={adsTot == null || !completo ? '—' : brl(adsTot)} cor={T.g} ajuda={ADS_TIP} />
+            <Kpi label="TACOS" valor={tacos == null || !completo ? '—' : pc(tacos)} cor={T.g} ajuda="Ads somado ÷ faturamento somado." />
             <Kpi label="Lucro bruto pós ADS" valor={(lucroPosAds == null || !temCusto) ? '—' : brl(lucroPosAds)} cor={lucroPosAds != null && lucroPosAds < 0 ? T.r : T.g} ajuda="Lucro Bruto − gasto de anúncio das duas lojas." />
             <Kpi label="MPA" valor={(mpa == null || !temCusto) ? '—' : pc(mpa)} cor={T.g} ajuda="Margem Pós-Anúncio das duas lojas somadas." />
           </div>

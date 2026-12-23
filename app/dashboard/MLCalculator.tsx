@@ -1,4 +1,5 @@
 'use client'
+import { lerNumeroBR } from '@/lib/numeroBR'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useVisualNovo } from './ouro/useVisualNovo'
 import { CabecalhoOuro, CartaoOuro, VazioOuro, IcOuro } from './ouro/Ouro'
@@ -211,7 +212,7 @@ export default function MLCalculator() {
   const [erro, setErro] = useState<string | null>(null)
   const seq = useRef(0)
 
-  const numify = (s: string) => { const n = parseFloat((s || '').replace(/\./g, '').replace(',', '.')); return isFinite(n) ? n : 0 }
+  const numify = (s: string) => lerNumeroBR(s) ?? 0   // 23/12: "49.90" virava 4990
 
   const calc = useCallback(async () => {
     const itemId = extractItemId(link)
@@ -238,7 +239,7 @@ export default function MLCalculator() {
       if (!r.ok || j.error) {
         // Beco comum: link que o ML não deixou resolver E sem preço digitado. Em vez
         // do erro cru do backend, orienta — a estimativa por preço sempre funciona.
-        if (itemId && p <= 0) setErro('Não consegui ler esse anúncio pelo link (o Mercado Livre tem vários formatos de URL). Digite o preço de venda para estimar agora, ou tente o link direto do anúncio.')
+        if (itemId && p <= 0) setErro('Não consegui ler esse anúncio pelo link (o Mercado Livre tem vários formatos de URL). Digite o preço de venda para estimar agora.')
         else setErro(j.error || 'Não foi possível calcular. Confira o preço ou o link.')
         setData(null)
       } else { setData(j); if (j.item && p <= 0) setPrice(String(j.item.precoAnuncio).replace('.', ',')) }
@@ -254,6 +255,8 @@ export default function MLCalculator() {
   const novo = useVisualNovo()
 
   const real = data?.fonte === 'api'
+  // Com link, os campos de medida ficam escondidos: a dica diz o que fazer de verdade.
+  const dicaFrete = extractItemId(link) ? 'Digite o frete aqui, ou apague o link e informe as medidas do pacote.' : 'Informe as medidas do pacote para eu calcular, ou digite o frete aqui.'
   const item = data?.item
   const freteLabel = data?.envio
     ? `${data.envio.cenario === 'logistica' ? 'Gestão do envio (você paga)' : 'Frete que você paga (grátis pro comprador)'}${data.logistica?.nome ? ` · ${data.logistica.nome}` : ''}`
@@ -273,12 +276,12 @@ export default function MLCalculator() {
     return (
       <div className="calc-ouro">
         <CabecalhoOuro grupo="Mercado Livre" titulo="Calculadora de" destaque="lucro"
-          sub={<>Clássico e Premium lado a lado, com a comissão, o frete e o lucro de verdade. Cole o <strong>link do anúncio</strong> pra comissão real da categoria, ou digite o preço pra uma estimativa.</>} />
+          sub={<>Clássico e Premium lado a lado, com comissão, frete e lucro. Cole o <strong>link do anúncio</strong> ou digite o preço. A tela mostra quando a comissão é real e quando é estimada.</>} />
         <div className="calc-ouro-grade">
           <div className="calc-ouro-entradas">
             <CartaoOuro titulo="O anúncio" passo={1}>
               <div className="calc-ouro-campos">
-                <CampoOuro label="Link do anúncio (opcional)" hint="Com o link, a comissão e o frete vêm reais do Mercado Livre.">
+                <CampoOuro label="Link do anúncio (opcional)" hint="O Mercado Livre nem sempre libera os dados de anúncio de outro vendedor. Nesse caso, digite o preço.">
                   <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                     <span style={{ position: 'absolute', left: 14, width: 18, height: 18, color: 'var(--ou-t3b)', pointerEvents: 'none' }}>{IcOuro.link}</span>
                     <input className="ouro-entrada" value={link} onChange={e => setLink(e.target.value)} placeholder="mercadolivre.com.br/... ou MLB1234567890" style={{ paddingLeft: 42 }} />
@@ -299,7 +302,7 @@ export default function MLCalculator() {
             <CartaoOuro titulo="Envio" passo={3}>
               <div className="calc-ouro-campos">
                 {!extractItemId(link) && (
-                  <CampoOuro label="Medidas do pacote (pro frete real)" hint="Altura × largura × comprimento (cm) e peso (g). Com o link, o frete vem sozinho.">
+                  <CampoOuro label="Medidas do pacote (pro frete real)" hint="Altura × largura × comprimento (cm) e peso (g). Preencha os quatro para calcular o frete.">
                     <div className="calc-ouro-quatro">
                       <NumOuro value={alt} onChange={setAlt} suffix="A" placeholder="alt" />
                       <NumOuro value={larg} onChange={setLarg} suffix="L" placeholder="larg" />
@@ -337,7 +340,7 @@ export default function MLCalculator() {
                 )}
                 {data && !data.envio && (
                   <CampoOuro label={data.logistica?.tipo === 'self_service' ? 'Custo da sua entrega (Flex)' : 'Frete que você paga (não consegui calcular)'}
-                    hint={data.logistica?.tipo === 'self_service' ? 'No Flex você entrega e o ML paga um bônus pela entrega — informe o seu custo líquido por envio.' : (data.freteObrigatorio ? 'A partir de R$79 o frete grátis é obrigatório. Cole o link ou informe as medidas pra eu calcular o valor real.' : 'Cole o link ou informe as medidas pra eu calcular o custo de envio real.')}>
+                    hint={data.logistica?.tipo === 'self_service' ? 'No Flex você entrega e o ML paga um bônus pela entrega — informe o seu custo líquido por envio.' : (data.freteObrigatorio ? 'A partir de R$79 o frete grátis é obrigatório. ' + dicaFrete : dicaFrete)}>
                     <NumOuro value={frete} onChange={setFrete} prefix="R$" placeholder="0,00" />
                   </CampoOuro>
                 )}
@@ -355,7 +358,7 @@ export default function MLCalculator() {
                     {data.envio.subsidioPct != null && data.envio.custoCheio != null && data.envio.subsidioPct > 0 ? ` · reputação ${data.envio.reputacao === 'green' ? 'verde' : data.envio.reputacao}: o ML cobre ${data.envio.subsidioPct}% de ${brl(data.envio.custoCheio)}` : ''}
                     {data.envio.cenario === 'logistica' ? ' · o comprador paga o frete; você paga a gestão do envio' : ''}</span>
                 )}
-                {!real && <span>Cole o link do anúncio pra comissão exata.</span>}
+                {!real && <span>A comissão exata depende da categoria do anúncio.</span>}
               </div>
             )}
             {item && (
@@ -378,7 +381,7 @@ export default function MLCalculator() {
             {!data && !loading && !erro && (
               <div className="ouro-cartao calc-ouro-vazio">
                 <VazioOuro icone={IcOuro.calc} titulo="Seu lucro aparece aqui"
-                  texto="Cole o link de um anúncio do Mercado Livre ou digite o preço de venda. Mostramos Clássico e Premium lado a lado, com comissão, frete e lucro de verdade." />
+                  texto="Cole o link de um anúncio do Mercado Livre ou digite o preço de venda. Mostramos Clássico e Premium lado a lado, com comissão, frete e lucro." />
                 <div className="calc-ouro-fantasmas" aria-hidden="true">
                   {['Clássico', 'Premium'].map(n => (
                     <div key={n} className="calc-ouro-fantasma"><b>{n}</b><i style={{ width: '62%' }} /><i style={{ width: '40%', height: 22 }} /><i /><i /><i style={{ width: '80%' }} /></div>
@@ -402,14 +405,14 @@ export default function MLCalculator() {
         </div>
         <p style={{ fontSize: 13, color: T.t3, lineHeight: 1.6, maxWidth: 640 }}>
           Descubra o lucro e a margem de um produto no ML — Clássico e Premium lado a lado.
-          Cole o <strong style={{ color: T.t2 }}>link do anúncio</strong> pra comissão <strong style={{ color: T.g }}>real</strong> da categoria (e ver quantos ele já vendeu), ou digite o preço pra uma estimativa.
+          Cole o <strong style={{ color: T.t2 }}>link do anúncio</strong> ou digite o preço. A tela mostra quando a comissão é real e quando é estimada.
         </p>
       </div>
 
       <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', alignItems: 'flex-start' }}>
         {/* ── Coluna de entradas ── */}
         <div style={{ flex: '1 1 300px', minWidth: 280, display: 'flex', flexDirection: 'column', gap: 14, background: T.card, border: `1px solid ${T.line}`, borderRadius: 16, padding: 20, boxShadow: 'var(--elev1)' }}>
-          <Field label="Link do anúncio (opcional)" hint="Cole a URL do produto no Mercado Livre para a comissão REAL da categoria.">
+          <Field label="Link do anúncio (opcional)" hint="O Mercado Livre nem sempre libera os dados de anúncio de outro vendedor. Nesse caso, digite o preço.">
             <input value={link} onChange={e => setLink(e.target.value)} placeholder="mercadolivre.com.br/... ou MLB1234567890" style={inputStyle} />
           </Field>
           <Field label="Preço de venda" hint={item ? 'Preenchido pelo anúncio — pode ajustar para simular.' : undefined}>
@@ -429,7 +432,7 @@ export default function MLCalculator() {
           {/* Medidas → frete REAL sem link. Com link, o ML usa o pacote do anúncio
               e estes campos não são necessários. */}
           {!extractItemId(link) && (
-            <Field label="Medidas do pacote (pra frete real)" hint="Altura × Largura × Comprimento (cm) e peso (g). Com o link do anúncio, o frete real vem sozinho.">
+            <Field label="Medidas do pacote (pra frete real)" hint="Altura × Largura × Comprimento (cm) e peso (g). Preencha os quatro para calcular o frete.">
               <div style={{ display: 'flex', gap: 6 }}>
                 <NumInput value={alt} onChange={setAlt} suffix="A" placeholder="alt" />
                 <NumInput value={larg} onChange={setLarg} suffix="L" placeholder="larg" />
@@ -473,7 +476,7 @@ export default function MLCalculator() {
           {/* 02/10: frete manual só quando o ML NÃO deixou calcular (nada de "frete 0" pedindo pro cliente adivinhar). */}
           {data && !data.envio && (
             <Field label={data.logistica?.tipo === 'self_service' ? 'Custo da sua entrega (Flex)' : 'Frete que você paga (não consegui calcular)'}
-              hint={data.logistica?.tipo === 'self_service' ? 'No Flex você entrega e o ML paga um bônus pela entrega — informe o seu custo líquido por envio.' : (data.freteObrigatorio ? '⚠️ ≥R$79 o frete grátis é obrigatório. Cole o link ou informe as medidas pra eu calcular o valor real.' : 'Cole o link ou informe as medidas pra eu calcular o custo de envio real.')}>
+              hint={data.logistica?.tipo === 'self_service' ? 'No Flex você entrega e o ML paga um bônus pela entrega — informe o seu custo líquido por envio.' : (data.freteObrigatorio ? '⚠️ ≥R$79 o frete grátis é obrigatório. ' + dicaFrete : dicaFrete)}>
               <NumInput value={frete} onChange={setFrete} prefix="R$" placeholder="0,00" />
             </Field>
           )}
@@ -497,7 +500,7 @@ export default function MLCalculator() {
                   )}
                 </span>
               )}
-              {!real && <span style={{ fontWeight: 500, color: T.t3 }}>— cole o link do anúncio para a comissão exata.</span>}
+              {!real && <span style={{ fontWeight: 500, color: T.t3 }}>— a comissão exata depende da categoria do anúncio.</span>}
             </div>
           )}
 

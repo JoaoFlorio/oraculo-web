@@ -4,6 +4,7 @@ import { cookies } from 'next/headers'
 import { SignJWT } from 'jose'
 import { prisma } from '@/lib/db'
 import { COOKIE, verifyToken, accessDenied } from '@/lib/auth'
+import { parceiroDaSessao } from '@/lib/sessaoParceiro'
 
 const SECRET = new TextEncoder().encode(process.env.JWT_SECRET || 'oraculo-secret-dev-only')
 const RENEW_AFTER_MS = 7 * 24 * 60 * 60 * 1000   // renova quando a sessão tem >7 dias
@@ -33,6 +34,9 @@ export async function POST() {
     select: { active: true, plan: true, expiresAt: true, role: true },
   })
   if (!user || accessDenied(user)) return NextResponse.json({ ok: false, blocked: true }, { status: 401 })
+
+  // 23/12: sessão de parceiro nunca renova — 12 h e acabou (entra de novo por outro link).
+  if (parceiroDaSessao(session.id)) return NextResponse.json({ ok: true, renewed: false })
 
   if (Date.now() - session.createdAt.getTime() < RENEW_AFTER_MS) {
     return NextResponse.json({ ok: true, renewed: false })

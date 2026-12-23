@@ -12,7 +12,13 @@ const AdsAmazon = dynamic(()=>import('./GestaoHub'),{ssr:false,loading:()=><div 
 const AdsML = dynamic(()=>import('./MLGestao'),{ssr:false,loading:()=><div style={{padding:40,textAlign:'center',color:'#686890'}}>Carregando Ads ML…</div>})
 const NeoChat = dynamic(()=>import('./neo/NeoChat'),{ssr:false,loading:()=><div style={{padding:40,textAlign:'center',color:'#686890'}}>Acordando o NEO…</div>})
 const Planos = dynamic(()=>import('./Planos'),{ssr:false,loading:()=><div style={{padding:40,textAlign:'center',color:'#686890'}}>Carregando…</div>})
-import { GREENN_LINKS } from '@/lib/planos'
+import { checkout, type PlanoId } from '@/lib/planos'
+import { notaCard, notaParaOrdenar, notaReal } from '@/lib/notaDemanda'
+import { fbaEstimada, origemFba } from '@/lib/tarifaFba'
+import { avisoConexao } from '@/lib/avisoConexao'
+import { salvarPreferencia, textoNaoSalvou } from '@/lib/preferencias'
+import { useListaSalva } from '@/lib/usePreferencia'
+import { AvisoErro, AvisoSalvo } from '@/lib/AvisoSalvo'
 const Novidades = dynamic(()=>import('./Novidades'),{ssr:false})
 const CatalogoFornecedor = dynamic(()=>import('./CatalogoFornecedor'),{ssr:false,loading:()=><div style={{padding:40,textAlign:'center',color:'#686890'}}>Carregando…</div>})
 const Fornecedores = dynamic(()=>import('./Fornecedores'),{ssr:false,loading:()=><div style={{padding:40,textAlign:'center',color:'#686890'}}>Carregando…</div>})
@@ -65,7 +71,9 @@ const PLAN_CFG: Record<string,{label:string;color:string;glow:string;limit:numbe
 }
 // Links Greenn — plataforma de pagamento ativa
 // 24/09: fonte única em lib/planos.ts (a landing e o painel divergiam: 127/597/997 × 79,90/397/597)
-const GREENN: Record<string,string> = { ...GREENN_LINKS }
+// 23/12: o checkout SEMPRE leva o e-mail da conta (o webhook casa a compra por ele).
+const PAGOS = ['monthly','biannual','annual','lifetime']
+const linkCheckout = (plano:string, email:string)=> checkout((PAGOS.includes(plano)?plano:'monthly') as Exclude<PlanoId,'free'>, email)
 // Preços reais dos planos (fonte: oferta Greenn ativa)
 const PLAN_PRICE: Record<string,string> = {
   monthly:  'R$ 97/mês',
@@ -112,10 +120,6 @@ const TUTORIAIS: {title:string; desc:string; embed:string}[] = [
 // Os defaults abaixo só valem se o produto vier sem a taxa (busca antiga em cache).
 const REF_PADRAO = 0.15
 const REF_MIN_PADRAO = 2
-const DEF_P: Record<string,number> = {
-  electronics:150, computers:800, home:80, sports:120, beauty:60,
-  toys:70, tools:90, 'pet-supplies':50, health:80, 'office-products':45,
-}
 
 /* ─── Utils ──────────────────────────────────────────────────────────────── */
 const bsrSales=(b:number)=>{if(!b)return 0;if(b<=50)return 600;if(b<=150)return 280;if(b<=300)return 200;if(b<=600)return 140;if(b<=1000)return 100;if(b<=2000)return 65;if(b<=5000)return 35;if(b<=10000)return 20;if(b<=30000)return 10;if(b<=60000)return 5;if(b<=100000)return 3;return 1}
@@ -128,35 +132,10 @@ const sColor=(s:number)=>s>=70?T.g:s>=50?T.a:T.r
 const dInfo =(s:number)=>s>=400?{l:'Muito Alta',c:T.g}:s>=150?{l:'Alta',c:T.g}:s>=65?{l:'Média',c:T.a}:s>=30?{l:'Baixa',c:T.a}:{l:'Muito Baixa',c:T.r}
 // Nível de demanda: prefere o rótulo já calculado pelo backend (pool), cai no dInfo local.
 const demInfo=(p:any,sales:number)=> p?.demandLabel ? {l:p.demandLabel as string, c:(p.demandColor as string)||dInfo(sales).c} : dInfo(sales)
-// Score para cards: usa BSR + vendas estimadas + genérico (sem margem — não disponível no card)
-function cardScore(bsr:number,salesEst:number,isGeneric:boolean):number{
-  const b=bsr<=50?40:bsr<=200?35:bsr<=500?28:bsr<=1000?22:bsr<=3000?16:bsr<=10000?10:bsr<=30000?6:2
-  const s=salesEst>=600?35:salesEst>=280?28:salesEst>=200?22:salesEst>=140?16:salesEst>=100?12:salesEst>=65?8:salesEst>=35?5:2
-  const g=isGeneric?14:0
-  return Math.min(100,Math.max(5,b+s+g+11))
-}
-// Score para modal: BSR granular + margem real + bônus genérico (atualiza com input do usuário)
-function oScore(bsr:number,m:number,isGeneric=false):number{
-  const b=bsr<=10?45:bsr<=50?40:bsr<=100?34:bsr<=200?28:bsr<=500?22:bsr<=1000?16:bsr<=2000?11:bsr<=5000?7:bsr<=10000?4:bsr<=50000?2:1
-  const mg=m>=40?35:m>=30?28:m>=20?20:m>=10?12:m>=0?6:0
-  const g=isGeneric?10:0
-  return Math.min(100,Math.max(5,b+mg+g+10))
-}
-// Score composto real: penaliza listing fraco mesmo com boa demanda
-function realScore(bsr:number, m:number, isGeneric:boolean, breakdown:any, numImages:number, reviewCount:number):number {
-  // Demand (max 35) — same as oScore BSR component
-  const d = bsr<=10?35:bsr<=50?30:bsr<=100?25:bsr<=200?20:bsr<=500?16:bsr<=1000?12:bsr<=5000?7:bsr<=30000?4:2
-  // Listing quality (max 40)
-  const imgPts = numImages>=7?14:numImages>=5?11:numImages>=3?7:numImages>=1?3:0
-  const bltPts = breakdown ? Math.round((breakdown.bullets.score/breakdown.bullets.max)*12) : 6
-  const titPts = breakdown ? Math.round((breakdown.title.score/breakdown.title.max)*8) : 4
-  const genPts = isGeneric ? 8 : 0  // generic = opportunity
-  // Reviews (max 15)
-  const revPts = reviewCount>=1000?15:reviewCount>=200?11:reviewCount>=50?7:reviewCount>=10?4:1
-  // Margin (max 10)
-  const mgPts = m>=35?10:m>=25?8:m>=15?5:m>=5?2:0
-  return Math.min(100, Math.max(5, d+imgPts+bltPts+titPts+genPts+revPts+mgPts))
-}
+// 23/12: as notas moram em lib/notaDemanda.ts (com testes). null = sem dado para dar nota → a tela mostra "—".
+const SEM_RANKING = {l:'Sem ranking', c:T.t3}
+const demandaDe=(p:any,vendas:number)=> vendas>0||p?.bsr>0 ? demInfo(p,vendas) : SEM_RANKING
+const notaDoCard=(p:any,vendas:number,generico:boolean)=> notaCard(p?.bsr||0,vendas,generico)
 // Estima idade do anúncio pelo prefixo do ASIN
 function asinToAge(asin:string):string{
   if(!asin||!asin.startsWith('B'))return'Desconhecido'
@@ -187,7 +166,7 @@ function exportCSV(products: any[], category: string) {
       const isGeneric = !p.brand || p.brand.trim()==='' || p.brand.toLowerCase()==='genérico'
       return [
         esc(p.asin), esc(p.title||''), esc(p.brand||''), esc(p.category||''),
-        p.bsr||0, sales, cardScore(p.bsr||0, sales, isGeneric),
+        p.bsr||'', sales||'', notaDoCard(p, sales, isGeneric) ?? '',
       ]
     })
   ]
@@ -340,20 +319,20 @@ function EmojiIco({e,size=16,c='currentColor'}:{e?:string;size?:number;c?:string
 }
 
 /* ─── Score ring ─────────────────────────────────────────────────────────── */
-function ScoreRing({score}:{score:number}){
-  const c=sColor(score);const r=9;const circ=2*Math.PI*r
+function ScoreRing({score}:{score:number|null}){
+  const c=score===null?T.t3:sColor(score);const r=9;const circ=2*Math.PI*r
   return(
     <svg width="28" height="28" viewBox="0 0 28 28" style={{flexShrink:0}}>
       <circle cx="14" cy="14" r={r} fill="none" style={{stroke:T.line}} strokeWidth="2.5"/>
       <circle cx="14" cy="14" r={r} fill="none" stroke={c} strokeWidth="2.5"
-        strokeDasharray={`${circ*(score/100)} ${circ}`} strokeDashoffset={circ*.25} strokeLinecap="round"/>
-      <text x="14" y="18" textAnchor="middle" fontSize="7" fontWeight="700" fill={c} fontFamily="inherit">{score}</text>
+        strokeDasharray={`${circ*((score??0)/100)} ${circ}`} strokeDashoffset={circ*.25} strokeLinecap="round"/>
+      <text x="14" y="18" textAnchor="middle" fontSize="7" fontWeight="700" fill={c} fontFamily="inherit">{score??'—'}</text>
     </svg>
   )
 }
 
 /* ─── Upgrade modal ──────────────────────────────────────────────────────── */
-function UpgradeModal({onClose}:{onClose:()=>void}){
+function UpgradeModal({onClose,email}:{onClose:()=>void;email:string}){
   const plans = [
     { id:'monthly',  label:'Mensal',    price:'R$ 97',    period:'/mês',      color:T.pur,  features:['7 ferramentas (+ Gestão em breve)','Extensão Chrome incluída','Agente IA ilimitado','Simulador Financeiro'] },
     { id:'biannual', label:'Semestral', price:'R$ 497',   period:'/6 meses',  color:T.gold, features:['Tudo do plano Mensal','6 meses de acesso','Exportar CSV','Prioridade no suporte'], best:true },
@@ -361,7 +340,7 @@ function UpgradeModal({onClose}:{onClose:()=>void}){
   ]
   return(
     <div onClick={e=>e.target===e.currentTarget&&onClose()}
-      style={{position:'fixed',inset:0,background:'rgba(1,1,8,0.94)',backdropFilter:'blur(14px)',zIndex:1000,overflowY:'auto',padding:'40px 16px',display:'flex',alignItems:'flex-start',justifyContent:'center'}}>
+      style={{position:'fixed',inset:0,background:'rgba(1,1,8,0.94)',backdropFilter:'blur(14px)',zIndex:1300,overflowY:'auto',padding:'40px 16px',display:'flex',alignItems:'flex-start',justifyContent:'center'}}>
       <div style={{width:'100%',maxWidth:720,background:T.modal,border:`1px solid ${T.lineG}`,borderRadius:20,overflow:'hidden',boxShadow:'0 40px 80px rgba(0,0,0,0.8)'}}>
 
         {/* Header */}
@@ -378,7 +357,7 @@ function UpgradeModal({onClose}:{onClose:()=>void}){
         </div>
 
         {/* Plans */}
-        <div style={{padding:'28px 28px 24px',display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:12}}>
+        <div className="ora-tres" style={{padding:'28px 28px 24px',display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:12}}>
           {plans.map(plan=>(
             <div key={plan.id} style={{
               background:plan.best?tint(plan.color,3):T.card,
@@ -404,7 +383,7 @@ function UpgradeModal({onClose}:{onClose:()=>void}){
                   </div>
                 ))}
               </div>
-              <a href={GREENN[plan.id]} target="_blank" rel="noreferrer"
+              <a href={linkCheckout(plan.id,email)} target="_blank" rel="noreferrer"
                 style={{display:'block',textAlign:'center' as const,background:plan.best?plan.color:'none',color:plan.best?'#02020A':plan.color,border:plan.best?'none':`1px solid ${tint(plan.color,25)}`,fontWeight:700,fontSize:11,padding:'11px',borderRadius:9,letterSpacing:'0.08em',textDecoration:'none',textTransform:'uppercase' as const,transition:'all .15s'}}>
                 Assinar
               </a>
@@ -427,14 +406,14 @@ type PromoState = { active:boolean; type:'comissao'|'fba'|'ambas'|null }
 
 /* ─── Promo Modal ────────────────────────────────────────────────────────── */
 function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo:PromoState}){
-  const catId=CATS.find(c=>product.category?.toLowerCase().includes(c.label.toLowerCase().split(' ')[0]))?.id||'home'
-  const defP = product.price>0 ? Math.round(product.price) : (DEF_P[catId]||99)
-  const [price,setPrice]=useState(defP)
-  const [cost,setCost]=useState(Math.round(defP*.3))
+  // 23/12: sem preço, o campo fica VAZIO (antes entrava um valor fixo por categoria com cara de real).
+  const [price,setPrice]=useState<number|null>(product.price>0?product.price:null)
+  const [custoDigitado,setCustoDigitado]=useState<number|null>(null)
+  const [custoTocado,setCustoTocado]=useState(false)
   const [lsData,setLsData]=useState<any>(null)
   const [lsLoading,setLsLoading]=useState(true)
   const [realPrice,setRealPrice]=useState(product.price>0)
-  // true depois que o usuário edita preço/custo — o fetch não sobrescreve mais os inputs
+  // true depois que o usuário edita o preço — o fetch não sobrescreve mais o campo
   const userTouched=useRef(false)
 
   // Busca score real do listing via SP-API (inclui preço real + vendas calibradas)
@@ -445,7 +424,7 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
       .then(r=>r.json())
       .then(d=>{
         if(d.score) setLsData(d)
-        if(d.price>0 && !userTouched.current){ setPrice(Math.round(d.price)); setCost(Math.round(d.price*.3)); setRealPrice(true) }
+        if(d.price>0 && !userTouched.current){ setPrice(d.price); setRealPrice(true) }
       })
       .catch(()=>{})
       .finally(()=>setLsLoading(false))
@@ -455,35 +434,45 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
   const sales=lsData?.salesEst||product.salesEst||bsrSales(bsr)
   // Se a listing-score trouxe vendas próprias, recalcula pelo dInfo (mesmos pisos);
   // senão usa o rótulo do backend. Coerente em qualquer caminho.
-  const dem=lsData?.salesEst?dInfo(sales):demInfo(product,sales)
+  const dem=lsData?.salesEst?dInfo(sales):demandaDe(product,sales)
   const ref=(typeof product.referralRate==='number'&&product.referralRate>0)?product.referralRate:REF_PADRAO
   const refMin=(typeof product.referralMin==='number'&&product.referralMin>0)?product.referralMin:REF_MIN_PADRAO
-  const refFee=promo.active&&(promo.type==='comissao'||promo.type==='ambas') ? 0 : Math.max(refMin, +(price*ref).toFixed(2))
-  const fba=promo.active&&(promo.type==='fba'||promo.type==='ambas') ? 0 : (price<50?12:price<150?18:price<400?24:32)
-  const fbaBase=price<50?12:price<150?18:price<400?24:32
-  const profit=+(price-refFee-fba-cost).toFixed(2)
-  const margin=price>0?+((profit/price)*100).toFixed(1):0
-  const roi=cost>0?+((profit/cost)*100).toFixed(1):0
+  // Custo: 30% do preço é só um ponto de partida, marcado como estimado até a pessoa digitar o dela.
+  const cost=custoTocado ? custoDigitado : price!==null ? +(price*.3).toFixed(2) : null
+  const refCheia=price!==null ? Math.max(refMin, +(price*ref).toFixed(2)) : null
+  const fbaBase=price!==null ? fbaEstimada(price) : null
+  const refZerada=promo.active&&(promo.type==='comissao'||promo.type==='ambas')
+  const fbaZerada=promo.active&&(promo.type==='fba'||promo.type==='ambas')
+  const temConta=price!==null&&price>0&&cost!==null&&refCheia!==null&&fbaBase!==null
+  const profit=temConta ? +(price-(refZerada?0:refCheia)-(fbaZerada?0:fbaBase)-cost).toFixed(2) : null
+  const margin=profit!==null&&price ? +((profit/price)*100).toFixed(1) : null
+  const roi=profit!==null&&cost ? +((profit/cost)*100).toFixed(1) : null
   const modalGeneric=!product.brand||product.brand.trim()===''
-  const numImages = product.images?.length ?? 0
-  const reviewCount = lsData?.reviews || product.reviewCount || 0
+  const numImages = Math.max(lsData?.images?.length ?? 0, product.images?.length ?? 0)
+  const reviewCount:number|null = lsData?.reviews || product.reviewCount || null   // null = ainda não coletadas (a Amazon não manda)
   const rating = lsData?.rating || product.rating || 0
-  // Score composto real: penaliza listing fraco mesmo com boa demanda
-  const score = realScore(bsr, margin, modalGeneric, lsData?.breakdown ?? null, numImages, reviewCount)
-  const sc=sColor(score)
+  // Nota do detalhe (lib/notaDemanda.ts). Só fica "—" sem ranking E sem venda; preço ou marca
+  // que faltam saem da conta (o cliente pode digitar o preço).
+  const semNota = !(bsr>0)&&!(sales>0)
+  const score = semNota ? null : notaReal({bsr, margem:margin, generico:modalGeneric, breakdown:lsData?.breakdown ?? null, imagens:numImages, avaliacoes:reviewCount})
+  const sc=score===null?T.t3:sColor(score)
   const verdictDetails = (() => {
     const parts:string[] = []
     if(bsr>0&&bsr<=100) parts.push(`BSR #${fmtN(bsr)} indica demanda excepcional`)
     else if(bsr>0&&bsr<=1000) parts.push(`BSR #${fmtN(bsr)} — demanda ${dem.l.toLowerCase()}`)
-    if(margin>=30) parts.push(`margem sólida de ${margin}%`)
-    else if(margin>0) parts.push(`margem de ${margin}% (tente reduzir CMV)`)
+    if(!(bsr>0)) parts.push('sem ranking: não dá para medir a demanda')
+    if(margin===null) parts.push('digite o preço para ver a margem')
+    else if(margin>=30) parts.push(`margem de ${margin}%${custoTocado?'':' com custo estimado'}`)
+    else if(margin>0) parts.push(`margem de ${margin}%${custoTocado?' (tente reduzir o custo)':' com custo estimado'}`)
     if(numImages<4) parts.push(`⚠️ apenas ${numImages} imagem(ns) — ponto crítico`)
-    if(reviewCount<15&&reviewCount>0) parts.push(`⚠️ só ${reviewCount} review(s) — priorize conseguir mais`)
-    if(reviewCount===0) parts.push(`⚠️ sem reviews — risco alto`)
+    if(reviewCount===null) parts.push('avaliações ainda não coletadas')
+    else if(reviewCount<15) parts.push(`⚠️ só ${reviewCount} avaliação(ões) — priorize conseguir mais`)
     if(modalGeneric) parts.push(`nicho genérico sem marca dominante`)
     return parts.length>0 ? parts.join(' · ') : 'Analise os pontos acima antes de decidir.'
   })()
-  const verdict = score>=75
+  const verdict = score===null
+    ? {l:'Faltam dados para dar uma nota',c:T.t3,s:'A Amazon não mandou o ranking nem as vendas deste produto. Confira o anúncio antes de decidir.'}
+    : score>=75
     ? {l:'Excelente Oportunidade',c:T.g,  s:verdictDetails}
     : score>=55
     ? {l:'Boa Oportunidade',      c:T.g,  s:verdictDetails}
@@ -493,7 +482,7 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
 
   return(
     <div onClick={e=>e.target===e.currentTarget&&onClose()}
-      style={{position:'fixed',inset:0,background:'rgba(1,1,8,0.92)',backdropFilter:'blur(12px)',zIndex:900,overflowY:'auto',padding:'32px 16px',display:'flex',alignItems:'flex-start',justifyContent:'center'}}>
+      style={{position:'fixed',inset:0,background:'rgba(1,1,8,0.92)',backdropFilter:'blur(12px)',zIndex:1300,overflowY:'auto',padding:'32px 16px',display:'flex',alignItems:'flex-start',justifyContent:'center'}}>
       <div style={{width:'100%',maxWidth:860,background:T.modal,border:`1px solid ${T.line}`,borderRadius:18,overflow:'hidden',boxShadow:'0 40px 80px rgba(0,0,0,0.8)'}}>
         {/* Header */}
         <div style={{display:'flex',gap:20,alignItems:'flex-start',padding:'24px 28px',borderBottom:`1px solid ${T.line}`,background:`linear-gradient(180deg,rgba(240,180,41,0.04) 0%,transparent 100%)`}}>
@@ -512,7 +501,7 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
         </div>
         {/* KPIs */}
         <div className="ora-kpis4" style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',borderBottom:`1px solid ${T.line}`}}>
-          {[{v:bsr>0?`#${fmtN(bsr)}`:'—',l:'BSR Amazon',c:T.t1,num:true},{v:`~${fmtK(sales)}/mês`,l:'Vendas estimadas',c:dem.c,num:true},{v:dem.l,l:'Nível de Demanda',c:dem.c,num:false},{v:lsLoading?'…':`${score}/100`,l:lsData?'Score Real Listing':'Score Oráculo',c:sc,num:true}].map((k,i)=>(
+          {[{v:bsr>0?`#${fmtN(bsr)}`:'—',l:'BSR Amazon',c:T.t1,num:true},{v:sales>0?`~${fmtK(sales)}/mês`:'—',l:'Vendas estimadas',c:dem.c,num:true},{v:dem.l,l:'Nível de Demanda',c:dem.c,num:false},{v:lsLoading?'…':score===null?'—':`${score}/100`,l:lsData?'Score Real Listing':'Score Oráculo',c:sc,num:true}].map((k,i)=>(
             <div key={i} style={{padding:'18px 20px',borderRight:i<3?`1px solid ${T.line}`:'none',textAlign:'center' as const}}>
               <div className={k.num?'ora-num':undefined} style={{fontSize:20,fontWeight:700,color:k.c,letterSpacing:'-0.02em',marginBottom:4,lineHeight:1}}>{k.v}</div>
               <div style={{fontSize:9,color:T.t3,fontWeight:600,letterSpacing:'0.1em',textTransform:'uppercase' as const}}>{k.l}</div>
@@ -520,10 +509,10 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
           ))}
         </div>
         {/* Avaliação real (coletada pela extensão) */}
-        {(rating>0||reviewCount>0)&&(
+        {(rating>0||(reviewCount??0)>0)&&(
           <div style={{display:'flex',alignItems:'center',justifyContent:'center',gap:12,padding:'12px 20px',borderBottom:`1px solid ${T.line}`,background:'rgba(34,197,94,0.05)'}}>
             <span style={{fontSize:14,fontWeight:700,color:T.gold}}>★ {rating>0?rating.toFixed(1):'—'}</span>
-            <span style={{fontSize:12,color:T.t2}}>{reviewCount>0?`${fmtN(reviewCount)} avaliações`:'sem avaliações'}</span>
+            <span style={{fontSize:12,color:T.t2}}>{reviewCount?`${fmtN(reviewCount)} avaliações`:'quantidade ainda não coletada'}</span>
             <span style={{fontSize:8,fontWeight:700,color:T.g,letterSpacing:'0.08em',textTransform:'uppercase' as const,border:`1px solid rgba(34,197,94,0.3)`,borderRadius:5,padding:'3px 7px'}}>● Dado real da Amazon</span>
           </div>
         )}
@@ -532,7 +521,7 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
         {lsData?.breakdown&&(
           <div style={{padding:'16px 28px',borderBottom:`1px solid ${T.line}`,background:`${tint(T.card,50)}`}}>
             <div style={{fontSize:9,fontWeight:700,color:T.t3,letterSpacing:'0.14em',textTransform:'uppercase' as const,marginBottom:12}}>Score do Listing — Critérios Reais</div>
-            <div style={{display:'grid',gridTemplateColumns:'repeat(5,1fr)',gap:8}}>
+            <div className="ora-mlbr" style={{display:'grid',gridTemplateColumns:'repeat(5,1fr)',gap:8}}>
               {([
                 {key:'demand',  label:'Demanda'},
                 {key:'images',  label:'Imagens'},
@@ -540,7 +529,8 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
                 {key:'title',   label:'Título'},
                 {key:'generic', label:'Marca'},
               ] as const).map(({key,label})=>{
-                const d=lsData.breakdown[key]
+                const d=key==='demand'&&!(bsr>0) ? {score:0,max:lsData.breakdown.demand?.max||30,label:'Sem ranking'} : lsData.breakdown[key]
+                if(!d) return null
                 const pct=Math.round((d.score/d.max)*100)
                 const c=pct>=80?T.g:pct>=50?T.a:T.r
                 return(
@@ -567,8 +557,8 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
           </div>
           <div style={{background:T.bg,border:`1px solid ${T.line}`,borderRadius:10,padding:'12px 16px'}}>
             <div style={{fontSize:9,color:T.t3,fontWeight:600,letterSpacing:'0.1em',textTransform:'uppercase' as const,marginBottom:6,display:'flex',alignItems:'center',gap:6}}><Ico n="cash" size={12} c={T.gold}/> Faturamento Anual Est.</div>
-            <div className="ora-num" style={{fontSize:18,fontWeight:700,color:T.gold,letterSpacing:'-0.02em'}}>R$ {fmtN(Math.round(sales*price*12))}</div>
-            <div style={{fontSize:10,color:T.t3,marginTop:2}}>~{fmtK(sales)} un/mês × R$ {fmtR(price)} × 12</div>
+            <div className="ora-num" style={{fontSize:18,fontWeight:700,color:T.gold,letterSpacing:'-0.02em'}}>{price&&sales>0?`R$ ${fmtN(Math.round(sales*price*12))}`:'—'}</div>
+            <div style={{fontSize:10,color:T.t3,marginTop:2}}>{price&&sales>0?`~${fmtK(sales)} un/mês × R$ ${fmtR(price)} × 12`:!price?'Falta o preço':'Falta a venda estimada'}</div>
           </div>
         </div>
         <div style={{padding:'24px 28px',display:'flex',flexDirection:'column',gap:22}}>
@@ -587,15 +577,20 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
           <div>
             <Lbl style={{marginBottom:14}}>Simulador de Lucratividade</Lbl>
             <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:14}}>
-              {[{l:'Preço de Venda (R$)',v:price,s:setPrice,isPrice:true},{l:'Custo do Produto (R$)',v:cost,s:setCost,isPrice:false}].map(f=>(
+              {[{l:'Preço de Venda (R$)',v:price,isPrice:true},{l:'Custo do Produto (R$)',v:cost,isPrice:false}].map(f=>(
                 <div key={f.l} style={{background:T.bg,border:`1px solid ${T.lineG}`,borderRadius:10,padding:'12px 16px'}}>
                   <div style={{fontSize:9,color:T.t3,fontWeight:600,letterSpacing:'0.1em',textTransform:'uppercase' as const,marginBottom:8}}>{f.l}</div>
                   <div style={{display:'flex',alignItems:'baseline',gap:4}}>
                     <span style={{fontSize:13,color:T.t3,fontWeight:500}}>R$</span>
-                    <input type="number" min={0} value={f.v} onChange={e=>{userTouched.current=true;(f.s as any)(+e.target.value||0)}} style={{background:'none',border:'none',color:T.gold,fontSize:22,fontWeight:700,width:'100%',outline:'none',fontFamily:'inherit'}}/>
+                    <input type="number" min={0} step="any" value={f.v??''} placeholder={f.isPrice?'digite o preço':'digite o custo'} onChange={e=>{
+                      const v=e.target.value===''?null:Math.max(0,+e.target.value||0)
+                      if(f.isPrice){userTouched.current=true;setRealPrice(false);setPrice(v)} else {setCustoTocado(true);setCustoDigitado(v)}
+                    }} style={{background:'none',border:'none',color:T.gold,fontSize:22,fontWeight:700,width:'100%',outline:'none',fontFamily:'inherit'}}/>
                   </div>
                   {f.isPrice && realPrice && <div style={{fontSize:9,color:T.g,marginTop:4,display:'flex',alignItems:'center',gap:4}}><Ico n="pin" size={10} c={T.g}/> Preço real da Amazon</div>}
-                  {f.isPrice && !realPrice && lsLoading && <div style={{fontSize:9,color:T.t3,marginTop:4}}>buscando preço real…</div>}
+                  {f.isPrice && !realPrice && lsLoading && price===null && <div style={{fontSize:9,color:T.t3,marginTop:4}}>buscando preço real…</div>}
+                  {f.isPrice && !lsLoading && price===null && <div style={{fontSize:9,color:T.a,marginTop:4}}>Não achei o preço. Digite o valor do anúncio.</div>}
+                  {!f.isPrice && !custoTocado && cost!==null && <div style={{fontSize:9,color:T.a,marginTop:4}}>Estimado em 30% do preço. Digite o seu custo.</div>}
                 </div>
               ))}
             </div>
@@ -608,13 +603,12 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
             <div style={{background:T.bg,borderRadius:12,overflow:'hidden',border:`1px solid ${T.line}`}}>
               <div style={{padding:'0 16px'}}>
                 {(()=>{
-                  const refZeroed=promo.active&&(promo.type==='comissao'||promo.type==='ambas')
-                  const fbaZeroed=promo.active&&(promo.type==='fba'||promo.type==='ambas')
+                  const menos=(v:number|null)=>v===null?'—':`− R$ ${fmtR(v)}`
                   return[
-                    {l:'Preço de venda',v:`R$ ${fmtR(price)}`,neg:false,zeroed:false,orig:null},
-                    {l:`Taxa Amazon (${(ref*100).toFixed(0)}%)`,v:refZeroed?`R$ 0,00`:`− R$ ${fmtR(+(price*ref).toFixed(2))}`,neg:true,zeroed:refZeroed,orig:refZeroed?`− R$ ${fmtR(+(price*ref).toFixed(2))}`:null},
-                    {l:'Taxa FBA',v:fbaZeroed?`R$ 0,00`:`− R$ ${fmtR(fbaBase)}`,neg:true,zeroed:fbaZeroed,orig:fbaZeroed?`− R$ ${fmtR(fbaBase)}`:null},
-                    {l:'Custo do produto',v:`− R$ ${fmtR(cost)}`,neg:true,zeroed:false,orig:null},
+                    {l:'Preço de venda',v:price===null?'—':`R$ ${fmtR(price)}`,neg:false,zeroed:false,orig:null},
+                    {l:`Taxa Amazon (${(ref*100).toFixed(0)}%)`,v:refZerada?`R$ 0,00`:menos(refCheia),neg:true,zeroed:refZerada,orig:refZerada?menos(refCheia):null},
+                    {l:price===null?'Taxa FBA (estimada)':`Taxa FBA (${origemFba(price)})`,v:fbaZerada?`R$ 0,00`:menos(fbaBase),neg:true,zeroed:fbaZerada,orig:fbaZerada?menos(fbaBase):null},
+                    {l:custoTocado?'Custo do produto':'Custo do produto (estimado)',v:menos(cost),neg:true,zeroed:false,orig:null},
                   ].map((row,i)=>(
                     <div key={i} style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'10px 0',borderBottom:`1px solid ${T.line}`}}>
                       <span style={{fontSize:12,color:row.neg?T.t2:T.t1}}>{row.l}</span>
@@ -627,7 +621,7 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
                 })()}
               </div>
               <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',background:T.card}}>
-                {[{l:'Lucro / unidade',v:`R$ ${fmtR(profit)}`,s:`Margem ${margin}%`,c:profit>=0?T.gold:T.r},{l:'ROI sobre custo',v:`${roi}%`,s:'Retorno do capital',c:roi>=0?T.g:T.r}].map((b,i)=>(
+                {[{l:'Lucro / unidade',v:profit===null?'—':`R$ ${fmtR(profit)}`,s:margin===null?(price===null?'Falta o preço':'Falta o custo'):`Margem ${margin}%`,c:profit===null?T.t3:profit>=0?T.gold:T.r},{l:'ROI sobre custo',v:roi===null?'—':`${roi}%`,s:'Retorno do capital',c:roi===null?T.t3:roi>=0?T.g:T.r}].map((b,i)=>(
                   <div key={i} style={{padding:'14px 16px',borderRight:i===0?`1px solid ${T.line}`:'none'}}>
                     <div style={{fontSize:9,color:T.t3,fontWeight:600,letterSpacing:'0.1em',textTransform:'uppercase' as const,marginBottom:6}}>{b.l}</div>
                     <div style={{fontSize:20,fontWeight:700,color:b.c,letterSpacing:'-0.02em',marginBottom:2}}>{b.v}</div>
@@ -640,18 +634,18 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
           {/* Forecast */}
           <div>
             <Lbl style={{marginBottom:14}}>Previsão Mensal</Lbl>
-            <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:10}}>
+            <div className="ora-tres" style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:10}}>
               {[{l:'Conservador',m:.3,c:T.t2},{l:'Realista',m:.6,c:T.a},{l:'Otimista',m:1,c:T.g}].map(sc=>{
-                const u=Math.round(sales*sc.m);const luc=+(u*profit).toFixed(0)
+                const u=Math.round(sales*sc.m);const luc=profit!==null&&sales>0?+(u*profit).toFixed(0):null
                 return(
                   <div key={sc.l} style={{background:T.bg,border:`1px solid ${T.line}`,borderRadius:12,padding:'16px',position:'relative' as const,overflow:'hidden'}}>
                     <div style={{position:'absolute',top:0,left:0,right:0,height:2,background:sc.c,opacity:.5}}/>
                     <div style={{fontSize:9,fontWeight:700,color:sc.c,letterSpacing:'0.14em',textTransform:'uppercase' as const,marginBottom:10}}>{sc.l}</div>
-                    <div style={{fontSize:11,color:T.t3,marginBottom:2}}>{Math.round(sc.m*100)}% · {fmtN(u)} un.</div>
-                    <div style={{fontSize:11,color:T.t3,marginBottom:14}}>Receita R$ {fmtN(Math.round(u*price))}</div>
+                    <div style={{fontSize:11,color:T.t3,marginBottom:2}}>{Math.round(sc.m*100)}% · {sales>0?`${fmtN(u)} un.`:'sem venda estimada'}</div>
+                    <div style={{fontSize:11,color:T.t3,marginBottom:14}}>Receita {price&&sales>0?`R$ ${fmtN(Math.round(u*price))}`:'—'}</div>
                     <div style={{borderTop:`1px solid ${T.line}`,paddingTop:12}}>
-                      <div style={{fontSize:9,color:T.t3,fontWeight:600,letterSpacing:'0.1em',marginBottom:4}}>{luc<0?'PREJUÍZO':'LUCRO LÍQUIDO'}</div>
-                      <div style={{fontSize:22,fontWeight:700,color:luc>=0?sc.c:T.r,letterSpacing:'-0.02em'}}>{luc<0?'− ':''}R$ {fmtN(Math.abs(luc))}</div>
+                      <div style={{fontSize:9,color:T.t3,fontWeight:600,letterSpacing:'0.1em',marginBottom:4}}>{luc!==null&&luc<0?'PREJUÍZO':'LUCRO ESTIMADO'}</div>
+                      <div style={{fontSize:22,fontWeight:700,color:luc===null?T.t3:luc>=0?sc.c:T.r,letterSpacing:'-0.02em'}}>{luc===null?'—':`${luc<0?'− ':''}R$ ${fmtN(Math.abs(luc))}`}</div>
                     </div>
                   </div>
                 )
@@ -663,7 +657,6 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
             // ── Personalized recommendations ────────────────────────────────────────
             type Rec = {priority:'Alta'|'Média'|'Baixa';title:string;desc:string;icon:string}
             const recs:Rec[] = []
-            const hasAPlus = lsData?.breakdown?.images?.label?.toLowerCase().includes('a+') ?? false
             const titleLen = (product.title||'').length
 
             // Image recommendations
@@ -678,15 +671,12 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
             }
 
             // Review recommendations
-            if(reviewCount === 0){
-              recs.push({priority:'Alta',icon:'⭐',
-                title:'Conquiste as primeiras avaliações urgente',
-                desc:`Produtos sem reviews têm conversão próxima de zero em buscas frias. Use o programa "Solicitar Avaliação" no Seller Central para cada pedido dos primeiros 30 dias.`})
-            } else if(reviewCount < 15){
+            // 23/12: sem o número de avaliações não dá para aconselhar nada sobre elas.
+            if(reviewCount !== null && reviewCount < 15){
               recs.push({priority:'Alta',icon:'⭐',
                 title:`Escale para 15+ reviews (você tem ${reviewCount})`,
                 desc:`Abaixo de 15 reviews o algoritmo da Amazon não indexa bem o produto. Solicite avaliação para todos os pedidos ativos.`})
-            } else if(reviewCount < 100){
+            } else if(reviewCount !== null && reviewCount < 100){
               recs.push({priority:'Média',icon:'⭐',
                 title:`${reviewCount} reviews — meta: 100+ para dominar a busca`,
                 desc:`Com 100+ reviews a taxa de conversão aumenta significativamente. Continue solicitando avaliações e responda todos os reviews negativos.`})
@@ -724,12 +714,8 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
               }
             }
 
-            // A+ content
-            if(!hasAPlus && !modalGeneric){
-              recs.push({priority:'Média',icon:'✨',
-                title:'Adicione Conteúdo A+ para aumentar conversão',
-                desc:`Conteúdo A+ eleva a conversão em 3-10% e reduz devoluções. Disponível para marcas no Brand Registry. Crie um módulo de comparativo e um de história da marca.`})
-            } else if(modalGeneric){
+            // Marca (o conselho de A+ saiu em 23/12: a Amazon não informa se o anúncio já tem)
+            if(modalGeneric){
               recs.push({priority:'Média',icon:'🏷️',
                 title:'Registre sua marca no Brand Registry',
                 desc:`Produtos genéricos são vulneráveis a competidores e não podem ter A+. Registrar a marca desbloqueia: A+ content, Sponsored Brands, Brand Store e proteção anti-hijacking.`})
@@ -742,15 +728,11 @@ function DetailModal({product,onClose,promo}:{product:any;onClose:()=>void;promo
                 desc:`Cupons aparecem como badge verde nos resultados de busca e aumentam o CTR em até 25%. Use um desconto de 5-10% para acelerar as vendas e subir no ranking.`})
             }
 
-            // Price competitiveness
-            if(product.price > 0){
-              const catRef = (typeof product.referralRate==='number'&&product.referralRate>0)?product.referralRate:REF_PADRAO
-              const impliedMargin = ((product.price - product.price*catRef - (product.price<50?12:18) - product.price*.3) / product.price)*100
-              if(impliedMargin > 40){
-                recs.push({priority:'Baixa',icon:'💰',
-                  title:'Margem alta — considere investir em tráfego pago',
-                  desc:`Com margem estimada de ${impliedMargin.toFixed(0)}%, você tem espaço para aumentar o orçamento de ads (TACOS alvo: 8-12%) e crescer mais rápido sem perder rentabilidade.`})
-              }
+            // Margem: só com o custo que a pessoa digitou
+            if(custoTocado && margin !== null && margin > 40){
+              recs.push({priority:'Baixa',icon:'💰',
+                title:'Margem alta — considere investir em tráfego pago',
+                desc:`Com margem de ${margin.toFixed(0)}%, você tem espaço para aumentar o orçamento de ads (TACOS alvo: 8-12%) e crescer mais rápido sem perder rentabilidade.`})
             }
 
             // BSR-specific tip
@@ -900,8 +882,7 @@ function Card({product,onClick,locked,saved,onToggleSave}:{product:any;onClick:(
   // cai no heurístico local só quando o backend não mandou.
   const isGeneric = typeof product.isGeneric==='boolean' ? product.isGeneric
     : (!product.brand||product.brand.trim()===''||product.brand.toLowerCase()==='genérico')
-  const score=cardScore(bsr,sales,isGeneric)
-  const sc=sColor(score)
+  const score=notaDoCard(product,sales,isGeneric)
   // Cor da venda alinhada aos pisos de demanda (Alta≥150 verde · Média≥65 âmbar).
   const salesColor=sales>=150?T.g:sales>=65?T.a:T.t4
   const dem=demInfo(product,sales)
@@ -951,8 +932,9 @@ function Card({product,onClick,locked,saved,onToggleSave}:{product:any;onClick:(
         </div>}
         <p style={{fontSize:novo?13.5:12,fontWeight:500,color:T.t1,lineHeight:1.5,flex:1,display:'-webkit-box',WebkitLineClamp:2,WebkitBoxOrient:'vertical' as any,overflow:'hidden',marginBottom:10}}>{product.title}</p>
         <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:12}}>
+          {!(bsr>0)&&<span style={{fontSize:10,color:T.t3}}>Sem ranking</span>}
           {bsr>0&&<span style={{fontSize:10,color:T.t3}}>BSR <strong style={{color:T.t2,fontWeight:600}}>#{fmtN(bsr)}</strong></span>}
-          {bsr>0&&product.brand&&<span style={{color:T.t3,fontSize:10}}>·</span>}
+          {product.brand&&<span style={{color:T.t3,fontSize:10}}>·</span>}
           {product.brand&&<span style={{fontSize:10,color:T.t3,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap' as const,maxWidth:90}}>{product.brand}</span>}
         </div>
         <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',borderTop:`1px solid ${T.line}`,paddingTop:11}}>
@@ -973,15 +955,15 @@ function SkeletonCard({i}:{i:number}){
 }
 
 /* ─── Competitor Panel ───────────────────────────────────────────────────── */
-function GaugeArc({value,max=100,color,label,size=90}:{value:number;max?:number;color:string;label:string;size?:number}){
-  const pct=Math.min(value/max,1);const r=34;const circ=Math.PI*r;const dash=circ*pct
+function GaugeArc({value,max=100,color,label,size=90}:{value:number|null;max?:number;color:string;label:string;size?:number}){
+  const pct=Math.min((value??0)/max,1);const r=34;const circ=Math.PI*r;const dash=circ*pct
   return(
     <div style={{display:'flex',flexDirection:'column',alignItems:'center',gap:6}}>
       <svg width={size} height={size/2+10} viewBox={`0 0 80 46`}>
         <path d="M8 40 A32 32 0 0 1 72 40" fill="none" style={{stroke:T.line}} strokeWidth="7" strokeLinecap="round"/>
         <path d="M8 40 A32 32 0 0 1 72 40" fill="none" stroke={color} strokeWidth="7" strokeLinecap="round"
           strokeDasharray={`${dash} ${circ}`} style={{transition:'stroke-dasharray 1s ease'}}/>
-        <text x="40" y="36" textAnchor="middle" fontSize="13" fontWeight="800" fill={color} fontFamily="inherit">{value}</text>
+        <text x="40" y="36" textAnchor="middle" fontSize="13" fontWeight="800" fill={color} fontFamily="inherit">{value??'—'}</text>
       </svg>
       <span style={{fontSize:9,color:T.t3,letterSpacing:'0.1em',textTransform:'uppercase' as const,fontWeight:600}}>{label}</span>
     </div>
@@ -1037,14 +1019,14 @@ function CompetitorPanel({user,isFree,onUpgrade}:{user:any;isFree:boolean;onUpgr
       {novo&&(
         <div className="ouro-pagina" style={{marginBottom:24}}>
           <CabecalhoOuro grupo="Mineração · Amazon" titulo="Análise de" destaque="concorrentes"
-            sub={<>Cole o <strong>ASIN</strong> de um produto da Amazon. O Oráculo busca todos os concorrentes e diz se vale a pena entrar nesse mercado.</>}/>
+            sub={<>Cole o <strong>ASIN</strong> de um produto da Amazon. O Oráculo busca os principais concorrentes e diz se vale a pena entrar nesse mercado.</>}/>
           <BuscaOuro valor={asin} onValor={v=>setAsin(v.toUpperCase())} onEnviar={analyze} carregando={loading} placeholder="ASIN do produto · ex.: B08N5WRWNW" maxLength={10} mono/>
           <p className="ouro-nota" style={{marginTop:-10}}>O ASIN está no link da Amazon: amazon.com.br/dp/<strong style={{color:'var(--ou-ouro)'}}>XXXXXXXXXX</strong></p>
           {error&&<div className="ouro-erro">{error}</div>}
           {!data&&!loading&&(
             <RecursosOuro itens={[
               {icone:IcOuro.alvo,titulo:'Nota de oportunidade',texto:'De 0 a 100: vale ou não entrar nesse mercado agora.'},
-              {icone:IcOuro.rival,titulo:'Todos os concorrentes',texto:'Quem vende, a que preço e quanto cada um vende por mês.'},
+              {icone:IcOuro.rival,titulo:'Principais concorrentes',texto:'Quem vende e quanto cada um vende por mês (estimado).'},
               {icone:IcOuro.grafico,titulo:'Demanda e ranking',texto:'BSR, vendas estimadas e força da concorrência.'},
             ]}/>
           )}
@@ -1053,7 +1035,7 @@ function CompetitorPanel({user,isFree,onUpgrade}:{user:any;isFree:boolean;onUpgr
       {/* Header */}
       {!novo&&<div style={{marginBottom:24}}>
         <h2 style={{fontSize:18,fontWeight:700,color:T.t1,letterSpacing:'-0.03em',marginBottom:6}}>Análise de Concorrentes</h2>
-        <p style={{fontSize:12,color:T.t2}}>Cole o ASIN do produto que deseja analisar — o Oráculo vai buscar todos os concorrentes e gerar um relatório completo.</p>
+        <p style={{fontSize:12,color:T.t2}}>Cole o ASIN do produto que deseja analisar — o Oráculo busca os principais concorrentes e gera um relatório.</p>
       </div>}
 
       {/* ASIN Input */}
@@ -1091,20 +1073,28 @@ function CompetitorPanel({user,isFree,onUpgrade}:{user:any;isFree:boolean;onUpgr
       {data&&!loading&&(()=>{
         const p   = data.product
         const mkt = data.market || {}
-        const an  = data.analysis
-        const opp = an.opportunityScore
-        const comp= an.competitionScore
-        const oppColor  = opp>=70?T.g:opp>=50?T.a:T.r
-        const compColor = comp>=70?T.g:comp>=50?T.a:T.r
+        const an  = data.analysis || {}
+        // 23/12: sem dado não tem nota nem veredito. Sem ranking também não: a demanda é desconhecida.
+        const incompleto = !!(data.dadosIncompletos || an.dadosIncompletos || p.dadosIncompletos || mkt.dadosIncompletos)
+        const nota = (v:any):number|null => typeof v==='number' && isFinite(v) ? v : null
+        const opp = p.bsr>0||p.salesEst>0 ? nota(an.opportunityScore) : null
+        const comp= nota(an.competitionScore)   // alto = mais fácil de entrar
+        const corNota = (v:number|null)=> v===null?T.t3:v>=70?T.g:v>=50?T.a:T.r
+        const oppColor  = corNota(opp)
+        const compColor = corNota(comp)
+        const vendasP:number|null = p.salesEst>0 ? p.salesEst : null
+        const nRivais:number|null = typeof mkt.competitorCount==='number' && !(incompleto && !mkt.competitorCount) ? mkt.competitorCount : null
+        const totalRivais = [mkt.competitorTotal, mkt.totalCompetitors, mkt.totalResults].find((v:any)=>typeof v==='number'&&v>(nRivais??0)) as number|undefined
 
-        const verdict = opp>=70?{l:'Excelente Oportunidade',c:T.g,s:'Poucos concorrentes e boa demanda — vale entrar neste mercado agora.'}
+        const verdict = opp===null?{l:'Faltam dados para dar um veredito',c:T.t3,s:(data.motivo||an.motivo||'A Amazon não mandou tudo desta vez.')+' Tente de novo em alguns minutos antes de decidir.'}
+          :opp>=70?{l:'Excelente Oportunidade',c:T.g,s:'Poucos concorrentes e boa demanda — vale entrar neste mercado agora.'}
           :opp>=55?{l:'Boa Oportunidade',c:T.g,s:'Mercado com potencial. Diferencie-se para conquistar espaço.'}
           :opp>=38?{l:'Oportunidade Moderada',c:T.a,s:'Concorrência relevante. Estude bem os líderes antes de entrar.'}
           :{l:'Alta Barreira de Entrada',c:T.r,s:'Mercado saturado ou demanda baixa. Considere outro produto.'}
 
-        const bsrColor=p.bsr>0&&p.bsr<5000?T.g:p.bsr<30000?T.a:T.r
-        const salesColor=p.salesEst>=500?T.g:p.salesEst>=100?T.a:T.r
-        const salesLabel=`~${fmtK(p.salesEst)}/mês est.`
+        const bsrColor=!(p.bsr>0)?T.t3:p.bsr<5000?T.g:p.bsr<30000?T.a:T.r
+        const salesColor=vendasP===null?T.t3:vendasP>=500?T.g:vendasP>=100?T.a:T.r
+        const salesLabel=vendasP===null?'—':`~${fmtK(vendasP)}/mês est.`
 
         const compList: any[] = data.competitors || []
         const salesChart = compList.slice(0,8).map((c:any,i:number)=>({
@@ -1112,7 +1102,7 @@ function CompetitorPanel({user,isFree,onUpgrade}:{user:any;isFree:boolean;onUpgr
           value: c.salesEst||0,
           asin:  c.asin,
         }))
-        const maxSales = Math.max(...salesChart.map(s=>s.value), p.salesEst, 1)
+        const maxSales = Math.max(...salesChart.map(s=>s.value), vendasP??0, 1)
 
         return(
           <div style={{display:'flex',flexDirection:'column',gap:16}}>
@@ -1132,22 +1122,22 @@ function CompetitorPanel({user,isFree,onUpgrade}:{user:any;isFree:boolean;onUpgr
             </div>
 
             {/* KPIs — linha 1 */}
-            <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12}}>
+            <div className="ora-kpis4" style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12}}>
               {[
                 {v:p.bsr>0?`#${fmtN(p.bsr)}`:'—',              l:'BSR Amazon',            c:bsrColor},
                 {v:salesLabel,                                    l:'Vendas Estimadas (BSR)', c:salesColor},
-                {v:`${mkt.competitorCount||0} rivais`,            l:'Anúncios Concorrentes', c:(mkt.competitorCount||0)<=5?T.g:(mkt.competitorCount||0)<=12?T.a:T.r},
+                {v:nRivais===null?'—':nRivais>=12?(totalRivais?`${nRivais} principais de ${fmtN(totalRivais)}`:`${nRivais} principais`):`${nRivais} rivais`, l:'Anúncios Concorrentes', c:nRivais===null?T.t3:nRivais<=5?T.g:T.a},
                 {v:p.listingAge||'—',                             l:'Período do Anúncio',   c:T.pur},
               ].map((k,i)=>(
                 <div key={i} style={{background:T.card,border:`1px solid ${T.line}`,borderRadius:12,padding:'16px',textAlign:'center' as const}}>
-                  <div style={{fontSize:i===3?11:i===1?14:20,fontWeight:700,color:k.c,letterSpacing:'-0.01em',marginBottom:4,lineHeight:1.3}}>{k.v}</div>
+                  <div style={{fontSize:i===3?11:i===1?14:i===2&&(nRivais??0)>=12?14:20,fontWeight:700,color:k.c,letterSpacing:'-0.01em',marginBottom:4,lineHeight:1.3}}>{k.v}</div>
                   <div style={{fontSize:9,color:T.t3,fontWeight:600,letterSpacing:'0.1em',textTransform:'uppercase' as const}}>{k.l}</div>
                 </div>
               ))}
             </div>
             {/* KPIs — linha 2: faturamento */}
             {(p.monthlyRevenue>0||p.annualRevenue>0)&&(
-              <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:12}}>
+              <div className="ora-tres" style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:12}}>
                 {[
                   {v:`R$ ${fmtN(p.monthlyRevenue)}`,  l:'Faturamento Estimado/mês',  c:T.gold},
                   {v:`R$ ${fmtN(p.annualRevenue)}`,   l:'Faturamento Estimado/ano',  c:T.g},
@@ -1162,12 +1152,12 @@ function CompetitorPanel({user,isFree,onUpgrade}:{user:any;isFree:boolean;onUpgr
             )}
 
             {/* Scores + Sales comparison */}
-            <div style={{display:'grid',gridTemplateColumns:'1fr 1.4fr',gap:12}}>
+            <div className="ora-duas" style={{display:'grid',gridTemplateColumns:'1fr 1.4fr',gap:12}}>
               <div style={{background:T.card,border:`1px solid ${T.line}`,borderRadius:14,padding:'20px 24px'}}>
                 <div style={{fontSize:9,fontWeight:700,color:T.t3,letterSpacing:'0.14em',textTransform:'uppercase' as const,marginBottom:18}}>Scores de Análise</div>
                 <div style={{display:'flex',justifyContent:'space-around'}}>
                   <GaugeArc value={opp}  color={oppColor}  label="Oportunidade"/>
-                  <GaugeArc value={comp} color={compColor} label="Dificuldade"/>
+                  <GaugeArc value={comp} color={compColor} label="Facilidade de entrar"/>
                 </div>
                 <div style={{marginTop:14,fontSize:11,color:T.t4,textAlign:'center' as const,lineHeight:1.7}}>
                   Média de vendas rivais: <strong style={{color:T.pur}}>{mkt.avgSales>0?`~${fmtK(mkt.avgSales)}/mês`:'—'}</strong>
@@ -1178,15 +1168,15 @@ function CompetitorPanel({user,isFree,onUpgrade}:{user:any;isFree:boolean;onUpgr
                 <div style={{fontSize:9,fontWeight:700,color:T.t3,letterSpacing:'0.14em',textTransform:'uppercase' as const,marginBottom:14}}>Vendas: Você vs Concorrentes</div>
                 {/* Target product bar */}
                 {(()=>{
-                  const pPct=(p.salesEst/maxSales)*100
+                  const pPct=((vendasP??0)/maxSales)*100
                   // Label só é escuro quando está de fato sobre a barra dourada; sobre a trilha usa cor do tema
                   const onBar=pPct>=85
                   return(
                     <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:10}}>
                       <div style={{width:54,fontSize:9,color:T.gold,textAlign:'right' as const,flexShrink:0,fontWeight:700}}>Analisado</div>
                       <div style={{flex:1,height:20,background:T.bg,borderRadius:4,overflow:'hidden',position:'relative' as const,border:`1px solid ${T.lineG}`}}>
-                        <div style={{height:'100%',width:`${pPct}%`,background:T.gold,borderRadius:4,opacity:.9,transition:'width 1s ease',minWidth:p.salesEst>0?4:0}}/>
-                        <span style={{position:'absolute',right:6,top:'50%',transform:'translateY(-50%)',fontSize:8,color:onBar?'#02020A':T.t1,fontWeight:700}}>{fmtK(p.salesEst)}</span>
+                        <div style={{height:'100%',width:`${pPct}%`,background:T.gold,borderRadius:4,opacity:.9,transition:'width 1s ease',minWidth:vendasP!==null?4:0}}/>
+                        <span style={{position:'absolute',right:6,top:'50%',transform:'translateY(-50%)',fontSize:8,color:onBar?'#02020A':T.t1,fontWeight:700}}>{vendasP===null?'—':fmtK(vendasP)}</span>
                       </div>
                     </div>
                   )
@@ -1196,7 +1186,7 @@ function CompetitorPanel({user,isFree,onUpgrade}:{user:any;isFree:boolean;onUpgr
                     <div style={{width:54,fontSize:9,color:T.t3,textAlign:'right' as const,flexShrink:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap' as const}}>{item.label}</div>
                     <div style={{flex:1,height:18,background:T.bg,borderRadius:4,overflow:'hidden',position:'relative' as const}}>
                       <div style={{height:'100%',width:`${(item.value/maxSales)*100}%`,background:T.pur,borderRadius:4,opacity:.7,transition:'width 1s ease',minWidth:item.value>0?4:0}}/>
-                      <span style={{position:'absolute',right:6,top:'50%',transform:'translateY(-50%)',fontSize:8,color:T.t4,fontWeight:600}}>{fmtK(item.value)}</span>
+                      <span style={{position:'absolute',right:6,top:'50%',transform:'translateY(-50%)',fontSize:8,color:T.t4,fontWeight:600}}>{item.value>0?fmtK(item.value):'—'}</span>
                     </div>
                   </div>
                 ))}
@@ -1206,10 +1196,10 @@ function CompetitorPanel({user,isFree,onUpgrade}:{user:any;isFree:boolean;onUpgr
             {/* Competitor cards */}
             {compList.length>0&&(
               <div style={{background:T.card,border:`1px solid ${T.line}`,borderRadius:14,padding:'20px 24px'}}>
-                <div style={{fontSize:9,fontWeight:700,color:T.t3,letterSpacing:'0.14em',textTransform:'uppercase' as const,marginBottom:14}}>Anúncios Concorrentes ({compList.length})</div>
+                <div style={{fontSize:9,fontWeight:700,color:T.t3,letterSpacing:'0.14em',textTransform:'uppercase' as const,marginBottom:14}}>Anúncios Concorrentes ({compList.length>8?`8 de ${compList.length}`:compList.length})</div>
                 <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(180px,1fr))',gap:10}}>
                   {compList.slice(0,8).map((c:any,i:number)=>{
-                    const sc=c.salesEst>=500?T.g:c.salesEst>=100?T.a:T.r
+                    const sc=!(c.salesEst>0)?T.t3:c.salesEst>=500?T.g:c.salesEst>=100?T.a:T.r
                     return(
                       <a key={i} href={`https://www.amazon.com.br/dp/${c.asin}`} target="_blank" rel="noreferrer"
                         style={{background:T.bg,border:`1px solid ${T.line}`,borderRadius:10,padding:'12px',textDecoration:'none',display:'flex',flexDirection:'column',gap:8,transition:'border-color .15s',cursor:'pointer'}}>
@@ -1218,7 +1208,7 @@ function CompetitorPanel({user,isFree,onUpgrade}:{user:any;isFree:boolean;onUpgr
                         </div>
                         <p style={{fontSize:10,color:T.t4,lineHeight:1.5,display:'-webkit-box',WebkitLineClamp:2,WebkitBoxOrient:'vertical' as any,overflow:'hidden',flex:1}}>{c.title}</p>
                         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-                          <span style={{fontSize:11,fontWeight:700,color:sc}}>{c.fromTag?`+${fmtN(c.salesEst)}`:`~${fmtK(c.salesEst)}`}<span style={{fontSize:8,color:T.t3,fontWeight:400}}>/mês</span></span>
+                          <span style={{fontSize:11,fontWeight:700,color:sc}}>{!(c.salesEst>0)?'—':c.fromTag?`+${fmtN(c.salesEst)}`:`~${fmtK(c.salesEst)}`}<span style={{fontSize:8,color:T.t3,fontWeight:400}}>/mês</span></span>
                           {c.bsr>0&&<span style={{fontSize:9,color:T.t3}}>#{fmtN(c.bsr)}</span>}
                         </div>
                       </a>
@@ -1293,7 +1283,7 @@ function CompetitorPanel({user,isFree,onUpgrade}:{user:any;isFree:boolean;onUpgr
         <div style={{textAlign:'center' as const,padding:'60px 20px',color:T.t3}}>
           <div style={{marginBottom:16,opacity:.4,display:'flex',justifyContent:'center'}}><Ico n="search" size={44} c={T.t3}/></div>
           <div style={{fontSize:14,fontWeight:600,color:T.t2,marginBottom:8}}>Cole um ASIN acima para começar</div>
-          <div style={{fontSize:12,color:T.t3}}>O Oráculo vai analisar todos os concorrentes e te dizer se vale a pena entrar neste mercado.</div>
+          <div style={{fontSize:12,color:T.t3}}>O Oráculo vai analisar os principais concorrentes e te dizer se vale a pena entrar neste mercado.</div>
         </div>
       )}
     </div>
@@ -1325,19 +1315,8 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
   // Deep link ?nav=planos (push/e-mail de renovação): abre direto na aba pedida, se ela existir.
   useEffect(()=>{
     try{ const q=new URLSearchParams(window.location.search).get('nav'); if(q&&NAV.some(n=>n.id===q)&&!(emAppLoja()&&(q==='planos'||q==='treinamentos'))) setNav(q) }catch{}
-    // 05/10: loja (Amazon/ML) que já passou por outro teste grátis ou está ligada a outro cadastro — o backend recusou.
-    try{ if(new URLSearchParams(window.location.search).get('reason')==='teste-vendedor') setTimeout(()=>alert('Essa conta de vendedor já usou o teste grátis ou está ligada a outro cadastro do Oráculo. Para conectá-la, escolha um plano.'),300) }catch{}
-    // 28/10: a conexão agora é presa ao navegador que clicou "Conectar" (lib/oauthVinculo.ts) — explica quando não fechou.
-    try{
-      const r=new URLSearchParams(window.location.search).get('reason')||''
-      const msg:Record<string,string>={
-        navegador:'A conexão não foi concluída porque a autorização foi aberta em outro navegador ou aparelho. Clique em "Conectar" de novo, neste mesmo navegador.',
-        'outra-conta':'A autorização foi iniciada por outra conta do Oráculo. Por segurança não conectamos. Se você recebeu esse link de alguém, não use — clique em "Conectar" dentro da sua própria conta.',
-        expirou:'A autorização demorou demais e expirou. Clique em "Conectar" de novo.',
-        sessao:'Sua sessão terminou no meio da conexão. Entre de novo e clique em "Conectar".',
-      }
-      if(msg[r]) setTimeout(()=>alert(msg[r]),300)
-    }catch{}
+    // Volta da conexão (Amazon, Ads, ML): todo erro tem aviso — textos em lib/avisoConexao.ts (23/12).
+    try{ const aviso=avisoConexao(window.location.search); if(aviso) setTimeout(()=>alert(aviso),300) }catch{}
   },[])
   // 20/10: grupos que recolhem (Amazon, Mercado Livre) — fechados por padrão; o do item aberto sempre aparece aberto.
   // Lembra a escolha no aparelho (localStorage é só conveniência; sem ele, tudo começa fechado).
@@ -1388,6 +1367,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
   const [licKey,     setLicKey]     = useState<string|null>(null)
   const [licPlan,    setLicPlan]    = useState<string|null>(null)
   const [licLoading, setLicLoading] = useState(false)
+  const [licErro,    setLicErro]    = useState(false)
   const [keyCopied,  setKeyCopied]  = useState(false)
   // Troca de senha
   const [pwCur,   setPwCur]   = useState('')
@@ -1473,9 +1453,11 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
         let dataUrl = canvas.toDataURL('image/jpeg', q)
         // garante <100KB — reduz qualidade se necessário
         while(dataUrl.length > 100_000 && q > 0.3){ q -= 0.12; dataUrl = canvas.toDataURL('image/jpeg', q) }
+        const anterior = avatar
         setAvatar(dataUrl)
-        fetch('/api/user/metadata',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:'profile_avatar',value:dataUrl})})
-          .catch(()=>{})
+        // 23/12: se não gravou, volta a foto de antes e avisa.
+        salvarPreferencia('profile_avatar',dataUrl)
+          .then(res=>{ if(!res.ok){ setAvatar(anterior); alert(textoNaoSalvou(res.motivo)) } })
           .finally(()=>setAvatarBusy(false))
       }catch{ setAvatarBusy(false) }
     }
@@ -1485,45 +1467,33 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
 
   /* ── Produtos Salvos (snapshot real do garimpo, persistido em metadata) ── */
   type SavedItem = {asin:string;title:string;image:string;brand:string;category:string;bsr:number;salesEst:number;savedAt:string}
-  const [saved, setSaved] = useState<SavedItem[]>([])
-  const saveTimer = useRef<ReturnType<typeof setTimeout>|null>(null)
+  // 23/12: grava item por item; se a leitura falhou, salvar fica travado em vez de apagar a lista (cap 100 — o mais antigo sai).
+  const salvos = useListaSalva<SavedItem>('saved_products',{campoId:'asin',inicio:true,limite:100})
+  const saved = salvos.valor.filter(s=>s&&s.asin)
 
   useEffect(()=>{
     fetch('/api/user/metadata?key=profile_avatar').then(r=>r.json())
       .then(d=>{ if(typeof d.value==='string' && d.value.startsWith('data:image')) setAvatar(d.value) })
       .catch(()=>{})
-    fetch('/api/user/metadata?key=saved_products').then(r=>r.json())
-      .then(d=>{ if(Array.isArray(d.value)) setSaved(d.value.filter((s:any)=>s&&s.asin)) })
-      .catch(()=>{})
   },[])
 
-  function persistSaved(list:SavedItem[]){
-    if(saveTimer.current) clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(()=>{
-      fetch('/api/user/metadata',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:'saved_products',value:list})}).catch(()=>{})
-    },350)
-  }
   const isSaved = (asin:string)=> saved.some(s=>s.asin===asin)
   function toggleSaved(p:any){
     if(!p?.asin) return
-    setSaved(prev=>{
-      const exists = prev.some(s=>s.asin===p.asin)
-      const next = exists
-        ? prev.filter(s=>s.asin!==p.asin)
-        : [{
-            asin: p.asin,
-            title: p.title||'',
-            image: p.images?.[0]||p.image||'',
-            brand: p.brand||'',
-            category: p.category||'',
-            bsr: p.bsr||0,
-            salesEst: p.salesEst||bsrSales(p.bsr||0),
-            savedAt: new Date().toISOString(),
-          }, ...prev].slice(0,100) // cap 100 — o mais antigo sai
-      persistSaved(next)
-      return next
+    if(!salvos.pronto){ if(salvos.erroLeitura) alert('Não consegui carregar seus produtos salvos, então não dá para salvar agora. Nada foi apagado. Abra "Produtos salvos" e toque em "Tentar de novo".'); return }
+    if(isSaved(p.asin)){ salvos.remover(p.asin); return }
+    salvos.adicionar({
+      asin: p.asin,
+      title: p.title||'',
+      image: p.images?.[0]||p.image||'',
+      brand: p.brand||'',
+      category: p.category||'',
+      bsr: p.bsr||0,
+      salesEst: p.salesEst||bsrSales(p.bsr||0),
+      savedAt: new Date().toISOString(),
     })
   }
+  const avisoSalvos = <AvisoSalvo dados={[salvos]} oQue="seus produtos salvos"/>
 
   async function changePassword(){
     setPwMsg(null)
@@ -1614,6 +1584,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
       const d = await r.json()
       if(reqId !== loadIdRef.current) return
       const list: any[] = d.products||[]
+      if(!list.length && (d.dadosIncompletos||d.error)) throw new Error('busca incompleta')   // 23/12: falha da Amazon não é "nada encontrado"
       // pool esgotado (cliente já viu quase tudo) e não foi bust → reconstrói com produtos frescos
       if(!bust && query==='' && (d.remaining ?? list.length) < 12){
         return load(n,c,query,true)
@@ -1739,13 +1710,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
     if(id==='extension'){
       loadIdRef.current++;setLoading(false)
       setProds([]);setDone(false)
-      if(!licKey){
-        setLicLoading(true)
-        fetch('/api/my-license').then(r=>r.json()).then(d=>{
-          if(d.key){setLicKey(d.key);setLicPlan(d.plan)}
-        }).finally(()=>setLicLoading(false))
-      }
-      return
+      return   // a chave é buscada pelo efeito de `nav` (vale também para o link ?nav=extension)
     }
     // volta pra uma aba já garimpada → restaura o pool acumulado sem nova chamada
     const key = `${id}__${cat}`
@@ -1802,6 +1767,18 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
     if(nav!=='bestsellers') setNav('bestsellers')
     load('bestsellers', cat, q, false)
   }
+  // 23/12: erro ao buscar a chave não é "não tem licença". Só o 200/404 do servidor diz isso.
+  async function buscarLicenca(){
+    setLicLoading(true); setLicErro(false)
+    try{
+      const r=await fetch('/api/my-license')
+      const d=await r.json()
+      if(r.ok&&d?.key){ setLicKey(d.key); setLicPlan(d.plan) }
+      else if(!r.ok&&r.status!==404) setLicErro(true)
+    }catch{ setLicErro(true) }
+    setLicLoading(false)
+  }
+  useEffect(()=>{ if(nav==='extension'&&!licKey) void buscarLicenca() },[nav]) // eslint-disable-line react-hooks/exhaustive-deps
   function limparBusca(){
     setSearchInput(''); setQuery(''); queryRef.current=''
     setPage(1)
@@ -1815,7 +1792,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
   const pIsGen = (p:any)=> !p.brand||p.brand.trim()===''||p.brand.toLowerCase()==='genérico'
   const sortCmp = (a:any,b:any)=>
     sortBy==='sales' ? pSales(b)-pSales(a)
-    : sortBy==='score' ? cardScore(b.bsr||0,pSales(b),pIsGen(b))-cardScore(a.bsr||0,pSales(a),pIsGen(a))
+    : sortBy==='score' ? notaParaOrdenar(notaDoCard(b,pSales(b),pIsGen(b)))-notaParaOrdenar(notaDoCard(a,pSales(a),pIsGen(a)))
     : (a.bsr||Number.MAX_SAFE_INTEGER)-(b.bsr||Number.MAX_SAFE_INTEGER)
   const sortedProds = sortBy==='default' ? prods
     : [...prods.slice(0,sortBaseRef.current)].sort(sortCmp).concat(prods.slice(sortBaseRef.current))
@@ -1838,7 +1815,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
 
   return(
     <>
-      {upgrade&&<UpgradeModal onClose={()=>setUpgrade(false)}/>}
+      {upgrade&&<UpgradeModal onClose={()=>setUpgrade(false)} email={user.email}/>}
       {detail&&<DetailModal product={detail} onClose={()=>setDetail(null)} promo={promo}/>}
       {/* Novidades (27/09): abre 1× por aparelho; nunca por cima do bloqueio de vencido */}
       {!expired&&<Novidades onIr={goNav}/>}
@@ -1871,7 +1848,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
                 {id:'biannual',nome:'Semestral', preco:'R$ 497',    ciclo:'/semestre',  extra:'2 meses grátis vs mensal',                                  melhor:false},
                 {id:'annual',  nome:'Anual',     preco:'R$ 897',    ciclo:'/ano',       extra:`economize R$ ${ANNUAL_ECON_FMT}/ano (${ANNUAL_ECON_PCT}%)`, melhor:true},
               ].map(p=>(
-                <a key={p.id} href={`${GREENN[p.id]}?email=${encodeURIComponent(user.email)}`} target="_blank" rel="noreferrer"
+                <a key={p.id} href={linkCheckout(p.id,user.email)} target="_blank" rel="noreferrer"
                   style={{position:'relative' as const,display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,textDecoration:'none',borderRadius:12,padding:'14px 16px',
                     background:p.melhor?T.goldG:tint(T.gold,4),
                     border:`1px solid ${p.melhor?'transparent':tint(T.gold,28)}`,
@@ -1977,7 +1954,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
         }
       `}</style>
 
-      <div className="ora-app" style={{display:'flex',height:'100vh',background:T.bg,color:T.t1,overflow:'hidden'}}>
+      <div className="ora-app" data-aba={nav} style={{display:'flex',height:'100vh',background:T.bg,color:T.t1,overflow:'hidden'}}>
 
         {/* SIDEBAR */}
         <aside className={`ora-side${mobileNav?' mopen':''}`} style={{width:sideOpen?248:64,background:T.sidebar,borderRight:`1px solid ${T.line}`,display:'flex',flexDirection:'column',transition:'width .22s cubic-bezier(.4,0,.2,1)',overflow:'hidden',flexShrink:0,zIndex:20,position:'relative' as const}}>
@@ -2166,7 +2143,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
               <span style={{fontSize:11,color:T.t1,flex:1,minWidth:220}}>
                 Seu plano <strong style={{color:T.r}}>{cfg.label}</strong> venceu{expiresAt?<> em <strong className="ora-num" style={{color:T.r}}>{expiresAt.toLocaleDateString('pt-BR')}</strong></>:null}. Se você já renovou, a confirmação chega em instantes — caso contrário, renove agora para não perder o acesso.
               </span>
-              <a href={`${GREENN[user.plan] ?? GREENN.monthly}?email=${encodeURIComponent(user.email)}`} target="_blank" rel="noreferrer"
+              <a href={linkCheckout(user.plan,user.email)} target="_blank" rel="noreferrer"
                 style={{fontSize:10,fontWeight:800,color:'#02020A',background:T.goldG,padding:'6px 14px',borderRadius:6,textDecoration:'none',letterSpacing:'0.06em',textTransform:'uppercase' as const,flexShrink:0,boxShadow:'0 2px 12px rgba(240,180,41,0.3)'}}>
                 Renovar agora
               </a>
@@ -2186,12 +2163,12 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
               <span style={{fontSize:11,color:T.t1,flex:1,minWidth:220}}>
                 Seu plano <strong style={{color:T.a}}>{cfg.label}</strong> vence em <strong className="ora-num" style={{color:T.a}}>{daysLeft} {daysLeft===1?'dia':'dias'}</strong>{expiresAt?<> ({expiresAt.toLocaleDateString('pt-BR')})</>:null}. Renove para não perder o acesso.
               </span>
-              <a href={`${GREENN[user.plan] ?? GREENN.monthly}?email=${encodeURIComponent(user.email)}`} target="_blank" rel="noreferrer"
+              <a href={linkCheckout(user.plan,user.email)} target="_blank" rel="noreferrer"
                 style={{fontSize:10,fontWeight:800,color:'#02020A',background:T.goldG,padding:'6px 14px',borderRadius:6,textDecoration:'none',letterSpacing:'0.06em',textTransform:'uppercase' as const,flexShrink:0,boxShadow:'0 2px 12px rgba(240,180,41,0.3)'}}>
                 Renovar agora
               </a>
               {user.plan!=='annual'&&(
-                <a href={`${GREENN.annual}?email=${encodeURIComponent(user.email)}`} target="_blank" rel="noreferrer"
+                <a href={linkCheckout('annual',user.email)} target="_blank" rel="noreferrer"
                   style={{fontSize:10,fontWeight:700,color:T.gold,background:T.goldSub,border:`1px solid ${tint(T.gold,25)}`,padding:'5px 12px',borderRadius:99,textDecoration:'none',flexShrink:0}}>
                   Vire Anual e economize {ANNUAL_ECON_PCT}%
                 </a>
@@ -2219,7 +2196,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
             {nav!=='agente'&&(
               <div style={{minWidth:0}}>
                 <div style={{fontSize:14,fontWeight:700,color:T.t1,letterSpacing:'-0.02em',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap' as const}}>{greet}, {firstName}</div>
-                <div style={{fontSize:10,color:T.t3,marginTop:1}}>O que vamos garimpar hoje?</div>
+                <div className="ora-hidemob" style={{fontSize:10,color:T.t3,marginTop:1}}>O que vamos garimpar hoje?</div>
               </div>
             )}
             {/* 🔴 TAG DE RENOVAÇÃO (pedido do João, 24/09): ≤7 dias pro vencimento, em qualquer aba; clicar leva
@@ -2228,7 +2205,8 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
               <button data-venda="1" onClick={()=>goNav('planos')} title="Ver planos" aria-label={`Faltam ${daysLeft} dias para sua renovação — ver planos`}
                 style={{display:'inline-flex',alignItems:'center',gap:7,padding:'6px 11px',borderRadius:999,border:'1px solid rgba(248,113,113,.55)',background:'rgba(248,113,113,.12)',color:'#F87171',fontWeight:800,fontSize:11.5,cursor:'pointer',whiteSpace:'nowrap' as const,flexShrink:0,animation:'ora-tagpulse 2.6s ease-out infinite'}}>
                 <span style={{width:7,height:7,borderRadius:'50%',background:'#F87171',boxShadow:'0 0 0 3px rgba(248,113,113,.25)'}}/>
-                {daysLeft===0?'Sua renovação é hoje':daysLeft===1?'Falta 1 dia para sua renovação':`Faltam apenas ${daysLeft} dias para sua renovação`}
+                <span className="ora-so-desk">{daysLeft===0?'Sua renovação é hoje':daysLeft===1?'Falta 1 dia para sua renovação':`Faltam apenas ${daysLeft} dias para sua renovação`}</span>
+                <span className="ora-so-mob">{daysLeft===0?'Renova hoje':daysLeft===1?'Renova amanhã':`Renova em ${daysLeft} dias`}</span>
                 <span style={{opacity:.8}}>→</span>
               </button>
             )}
@@ -2250,7 +2228,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
                   ?<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4.2" stroke="currentColor" strokeWidth="1.6"/><path d="M12 2v2.2M12 19.8V22M22 12h-2.2M4.2 12H2M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6M18.7 18.7l-1.6-1.6M6.9 6.9 5.3 5.3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>
                   :<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.3 6.3 0 0 0 10.5 10.5Z" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>}
               </button>
-              <div style={{display:'flex',alignItems:'center',gap:7}}>
+              <div className="ora-hidemob" style={{display:'flex',alignItems:'center',gap:7}}>
                 <div className="ora-dot" style={{width:6,height:6,borderRadius:'50%',background:T.g}}/>
                 <span style={{fontSize:10,color:T.t3,fontWeight:500}}>Amazon BR</span>
               </div>
@@ -2290,6 +2268,8 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
                           </div>
                           <div style={{marginTop:10,fontSize:12.5,color:'var(--ou-t2)'}}>Plano <b style={{color:'var(--ou-ouro)'}}>{emTeste ? 'Teste grátis' : (licPlan ? PLAN_CFG[licPlan]?.label : undefined) ?? licPlan}</b> · funciona em <b style={{color:'var(--ou-t1)'}}>1 dispositivo</b> por vez</div>
                         </>
+                      ):licErro?(
+                        <AvisoErro onAcao={buscarLicenca} style={{marginBottom:0}}>Não consegui buscar sua chave agora. Sua licença continua valendo.</AvisoErro>
                       ):(
                         <VazioOuro icone={IcOuro.escudo} titulo="Nenhuma licença encontrada" texto="Nenhuma licença encontrada para este e-mail. Se você acabou de comprar, aguarde alguns minutos e atualize a página."/>
                       )}
@@ -2344,6 +2324,8 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
                         {' · '}Funciona em <span style={{color:T.t4,fontWeight:600}}>1 dispositivo</span> por vez
                       </div>
                     </>
+                  ):licErro?(
+                    <AvisoErro onAcao={buscarLicenca} style={{marginBottom:0}}>Não consegui buscar sua chave agora. Sua licença continua valendo.</AvisoErro>
                   ):(
                     <div style={{textAlign:'center' as const,padding:'20px 0'}}>
                       <div style={{fontSize:12,color:T.t3,marginBottom:8}}>Nenhuma licença encontrada para este e-mail.</div>
@@ -2540,7 +2522,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
                                     {p.best&&<div className="ora-num" style={{fontSize:11.5,color:'var(--ou-ouro)',marginTop:4,fontWeight:600}}>economize R$ {ANNUAL_ECON_FMT}/ano ({ANNUAL_ECON_PCT}%) vs mensal</div>}
                                   </div>
                                   {isCurrent?<span className="ouro-pilula" style={{color:'var(--ou-t2)',border:'1px solid var(--ou-linha2)'}}>Plano atual</span>
-                                    :<a href={GREENN[p.id]} target="_blank" rel="noreferrer" className={p.best?'ouro-botao':'perfil-ouro-sec'} style={p.best?{height:40,padding:'0 18px',fontSize:14,textDecoration:'none'}:undefined}>Assinar</a>}
+                                    :<a href={linkCheckout(p.id,user.email)} target="_blank" rel="noreferrer" className={p.best?'ouro-botao':'perfil-ouro-sec'} style={p.best?{height:40,padding:'0 18px',fontSize:14,textDecoration:'none'}:undefined}>Assinar</a>}
                                 </div>
                               )
                             })}
@@ -2708,7 +2690,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
                               {isCurrent?(
                                 <span style={{flexShrink:0,fontSize:9,fontWeight:800,color:T.t3,letterSpacing:'0.08em',textTransform:'uppercase' as const,border:`1px solid ${T.line}`,borderRadius:99,padding:'6px 12px'}}>Plano atual</span>
                               ):(
-                                <a href={GREENN[p.id]} target="_blank" rel="noreferrer"
+                                <a href={linkCheckout(p.id,user.email)} target="_blank" rel="noreferrer"
                                   style={{flexShrink:0,display:'block',textAlign:'center' as const,fontSize:10,fontWeight:800,letterSpacing:'0.08em',textTransform:'uppercase' as const,textDecoration:'none',padding:'8px 16px',borderRadius:8,transition:'all .15s',
                                     background:p.best?T.goldG:'none',
                                     color:p.best?'#02020A':T.gold,
@@ -2807,8 +2789,9 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
             {nav==='saved'&&novo&&(
               <div className="ouro-pagina" style={{maxWidth:'none'}}>
                 <CabecalhoOuro grupo="Mineração · Amazon" titulo="Produtos" destaque="salvos"
-                  sub={<><strong className="ora-num">{saved.length}</strong> {saved.length===1?'produto salvo':'produtos salvos'} · BSR e vendas capturados no momento em que você salvou</>}/>
-                {saved.length===0?(
+                  sub={<><strong className="ora-num">{salvos.pronto?saved.length:'—'}</strong> {saved.length===1?'produto salvo':'produtos salvos'} · BSR e vendas capturados no momento em que você salvou</>}/>
+                {avisoSalvos}
+                {!salvos.pronto?(salvos.erroLeitura?null:<div className="ouro-cartao" style={{padding:28,textAlign:'center' as const,color:'var(--ou-t2)',fontSize:13}}>Carregando seus produtos salvos…</div>):saved.length===0?(
                   <div className="ouro-cartao"><VazioOuro icone={IcOuro.salvo} titulo="Nenhum produto salvo ainda"
                     texto="Toque no ícone de salvar em qualquer card da mineração pra guardar o produto aqui com o retrato do momento."
                     acao={<button className="ouro-botao" onClick={()=>goNav('bestsellers')}>Garimpar em Mais Vendidos →</button>}/></div>
@@ -2837,12 +2820,13 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
                     </div>
                     <h1 style={{fontSize:21,fontWeight:800,color:T.t1,letterSpacing:'-0.03em',marginBottom:6,lineHeight:1}}>Produtos Salvos</h1>
                     <p style={{fontSize:11,color:T.t3}}>
-                      <span className="ora-num" style={{color:T.t4}}>{saved.length}</span> <span style={{color:T.t4}}>{saved.length===1?'produto salvo':'produtos salvos'}</span>
+                      <span className="ora-num" style={{color:T.t4}}>{salvos.pronto?saved.length:'—'}</span> <span style={{color:T.t4}}>{saved.length===1?'produto salvo':'produtos salvos'}</span>
                       {' · '}BSR e vendas capturados no momento em que você salvou
                     </p>
                   </div>
                 </div>
-                {saved.length===0?(
+                {avisoSalvos}
+                {!salvos.pronto?(salvos.erroLeitura?null:<div style={{padding:'60px 24px',textAlign:'center' as const,color:T.t3,fontSize:13}}>Carregando seus produtos salvos…</div>):saved.length===0?(
                   <div style={{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',padding:'80px 24px',gap:6}}>
                     <div style={{width:64,height:64,borderRadius:16,background:T.goldSub,border:`1px solid ${tint(T.gold,18)}`,display:'flex',alignItems:'center',justifyContent:'center',marginBottom:10}}>
                       <svg width="26" height="26" viewBox="0 0 24 24" fill="none"><path d="M6.5 4.5h11a1 1 0 0 1 1 1V20l-6.5-3.8L5.5 20V5.5a1 1 0 0 1 1-1z" stroke="var(--gold)" strokeWidth="1.5" strokeLinejoin="round"/></svg>
@@ -2974,6 +2958,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
               </div>
             </div>}
 
+            {avisoSalvos}
             {/* Skeleton */}
             {loading&&<div style={{display:'grid',gridTemplateColumns:novo?'repeat(auto-fill,minmax(230px,1fr))':'repeat(auto-fill,minmax(200px,1fr))',gap:novo?16:12}}>{Array.from({length:12}).map((_,i)=><SkeletonCard key={i} i={i}/>)}</div>}
 
@@ -3044,7 +3029,7 @@ export default function DashboardClient({user,gestaoEnabled=false,teste=null}:{u
               <div style={{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',padding:'80px 24px',gap:10}}>
                 <div style={{fontSize:14,fontWeight:700,color:T.t1}}>Não foi possível carregar os produtos</div>
                 <p style={{fontSize:12,color:T.t3,maxWidth:320,textAlign:'center' as const,lineHeight:1.6}}>Houve um problema de conexão com o servidor. Verifique sua internet e tente de novo.</p>
-                <button onClick={()=>load(nav,cat,'',false)}
+                <button onClick={()=>load(nav,cat,queryRef.current,false)}
                   style={{marginTop:6,background:T.goldG,color:'#02020A',fontWeight:700,fontSize:11,padding:'11px 24px',borderRadius:9,border:'none',cursor:'pointer',fontFamily:'inherit',letterSpacing:'0.08em',textTransform:'uppercase' as const}}>
                   Tentar novamente
                 </button>

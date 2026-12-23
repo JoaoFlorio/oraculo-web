@@ -3,7 +3,11 @@ import { useState, useEffect, useCallback, useRef, useMemo, createContext, useCo
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RTooltip, ResponsiveContainer } from 'recharts'
 import { useVisualNovo } from './ouro/useVisualNovo'
 import { CabecalhoOuro, CartaoOuro, VazioOuro, IcOuro } from './ouro/Ouro'
+import { PortalJanela, useJanela, Z_JANELA } from './Janela'
 import o from './MLGestao.ouro.module.css'
+import { useMapaSalvo, useValorSalvo } from '@/lib/usePreferencia'
+import { AvisoErro, AvisoSalvo } from '@/lib/AvisoSalvo'
+import { lerNumeroBR } from '@/lib/numeroBR'
 const oc = o   // alias: dentro dos .map(o => …) dos pedidos, `o` é o pedido
 
 // Visual novo (ouro, 05/10 — só admin em validação): as peças auxiliares (Kpi, TableH, Chip, Estoque, Repasses,
@@ -353,11 +357,7 @@ function LinhaWF({ label, val, sign, cor, strong, nota }: { label: string; val: 
 
 function ProdutoDetalhe({ produto, pedidos, aliquota, custoUn, onClose }: { produto: Produto; pedidos: Pedido[]; aliquota: number; custoUn: number | null; onClose: () => void }) {
   const novo = useContext(NovoCtx)
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useJanela(onClose)
   const p = produto
   const meus = pedidos.filter(o => o.itens.some(it => it.itemId === p.itemId))
   const adsCon = p.custoAds != null                       // Ads conectado (0 = sem campanha)
@@ -366,7 +366,8 @@ function ProdutoDetalhe({ produto, pedidos, aliquota, custoUn, onClose }: { prod
   const margemExibe = adsCon ? p.mpa : ((p.temCusto && p.lucroFinal != null && p.receita > 0) ? p.lucroFinal / p.receita * 100 : null)
 
   return (
-    <div onClick={onClose} style={{ position: 'fixed' as const, inset: 0, zIndex: 60, background: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '5vh 16px', overflowY: 'auto' as const }}>
+    <PortalJanela>
+    <div onClick={onClose} role="dialog" aria-modal="true" aria-label={`Detalhe de ${p.titulo}`} style={{ position: 'fixed' as const, inset: 0, zIndex: Z_JANELA, background: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '5vh 16px', overflowY: 'auto' as const, overscrollBehavior: 'contain' as const }}>
       <div onClick={e => e.stopPropagation()} className={novo ? o.modal : undefined} style={{ width: 'min(760px, 96vw)', background: T.card, border: `1px solid ${T.line}`, borderRadius: 16, boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
         {/* Cabeçalho */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 11, padding: '14px 16px', borderBottom: `1px solid ${T.line}` }}>
@@ -375,7 +376,7 @@ function ProdutoDetalhe({ produto, pedidos, aliquota, custoUn, onClose }: { prod
             <div style={novo ? { fontFamily: 'var(--tg-display)', fontStretch: '106%', fontSize: 16, fontWeight: 800, letterSpacing: '-0.01em', color: T.t1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const } : { fontSize: 14, fontWeight: 700, color: T.t1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{p.titulo}</div>
             <div style={novo ? { fontFamily: 'var(--tg-mono)', fontSize: 10.5, letterSpacing: '0.08em', color: T.t3, marginTop: 3 } : { fontSize: 10.5, color: T.t4 }}>{p.itemId} · {p.qty} un. · {p.pedidos} pedido{p.pedidos === 1 ? '' : 's'}</div>
           </div>
-          <button onClick={onClose} aria-label="Fechar" style={{ background: 'none', border: 'none', cursor: 'pointer', color: T.t3, fontSize: 20, lineHeight: 1, padding: 4 }}>×</button>
+          <button onClick={onClose} aria-label="Fechar" style={{ background: 'none', border: 'none', cursor: 'pointer', color: T.t3, fontSize: 22, lineHeight: 1, width: 40, height: 40, flexShrink: 0 }}>×</button>
         </div>
 
         {/* Waterfall */}
@@ -421,6 +422,7 @@ function ProdutoDetalhe({ produto, pedidos, aliquota, custoUn, onClose }: { prod
         </div>
       </div>
     </div>
+    </PortalJanela>
   )
 }
 
@@ -445,22 +447,37 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
   const novo = useVisualNovo()   // visual novo (ouro) — só muda a apresentação
 
   // Custo por ANÚNCIO (itemId) e alíquota de imposto — guardados no metadata do User.
-  const [custos, setCustos] = useState<Record<string, string>>({})
-  const [imposto, setImposto] = useState<string>('')  // '' = herda o imposto da Amazon
-  const custoTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const impTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [salvando, setSalvando] = useState(false)
+  // 23/12: grava anúncio por anúncio e só depois de ler o que já existe (lib/usePreferencia.ts). O texto digitado fica à parte.
+  const custosSalvos = useMapaSalvo('ml_gestao_cmv', 1000)
+  const impostoSalvo = useValorSalvo<number | null>('ml_gestao_imposto', null, v => { const n = Number(v); return isFinite(n) && n > 0 ? n : undefined }, 1000)
+  const [custosTxt, setCustosTxt] = useState<Record<string, string>>({})
+  const [impostoTxt, setImpostoTxt] = useState<string | null>(null)
+  const numTxt = (n: number) => String(n).replace('.', ',')
+  const custos: Record<string, string> = { ...Object.fromEntries(Object.entries(custosSalvos.valor).filter(([, v]) => Number(v) > 0).map(([k, v]) => [k, numTxt(Number(v))])), ...custosTxt }
+  const imposto = impostoTxt ?? (impostoSalvo.valor != null ? numTxt(impostoSalvo.valor) : '')  // '' = herda o imposto da Amazon
+  const [recalculando, setRecalculando] = useState(false)
+  const gravando = custosSalvos.salvando || impostoSalvo.salvando
+  const salvando = gravando || recalculando
+  const [erroStatus, setErroStatus] = useState(false)
+  const [erroDre, setErroDre] = useState(false)
+  // 23/12: só a resposta do ÚLTIMO pedido vale (trocar de período rápido mostrava os números do anterior).
+  const geracao = useRef(0)
+  const recarga = useRef(0)
 
   const carregar = useCallback(async (per: string) => {
-    setLoading(true)
+    const g = ++geracao.current
+    setLoading(true); setErroDre(false)
     try {
       const { from, to } = janela(per, customRange)
       const r = await fetch(`/api/ml/gestao/dre?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)
       const d = await r.json()
+      if (g !== geracao.current) return
+      // 23/12: erro do servidor não é "desconectado" — só vale quando a resposta diz isso.
+      if (!r.ok || typeof d?.connected !== 'boolean') throw new Error('dre')
       setDre(d)
-      setStatus({ connected: !!d.connected, nickname: d.nickname })
-    } catch { setDre(null) }
-    finally { setLoading(false) }
+      setStatus({ connected: d.connected, nickname: d.nickname })
+    } catch { if (g === geracao.current) { setDre(null); setErroDre(true) } }
+    finally { if (g === geracao.current) setLoading(false) }
   }, [customRange])
 
   // Gráfico "Resumo de Receitas": janela FIXA de 30 dias (independente do filtro),
@@ -470,7 +487,7 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
     try {
       const r = await fetch(`/api/ml/gestao/dre?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)
       const d = await r.json()
-      if (d?.connected) setChart30({ daily: d.daily || [], from, to, netRatio: d.receita > 0 ? d.liquidoML / d.receita : null })
+      if (r.ok && d?.connected) setChart30({ daily: d.daily || [], from, to, netRatio: d.receita > 0 ? d.liquidoML / d.receita : null })
     } catch {}
   }, [])
 
@@ -508,6 +525,8 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
   }, [carregarPiloto])
 
   const recarregarDre = useCallback(async () => {
+    const g = geracao.current, vez = ++recarga.current
+    setRecalculando(true)
     const { from, to } = janela(periodo, customRange)
     try {
       const r = await fetch(`/api/ml/gestao/dre?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)
@@ -516,59 +535,40 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
       // (que roda 1s depois de cada tecla no custo) voltar sem `connected` — token
       // pestou, rede — manter a DRE atual. Antes, um `{connected:false}` momentâneo
       // sumia com a tabela de Ajustes no meio da digitação (a "não consigo trocar").
-      if (d?.connected) setDre(d)
-    } catch {} finally { setSalvando(false) }
+      if (r.ok && d?.connected && g === geracao.current && vez === recarga.current) setDre(d)
+    } catch {} finally { if (vez === recarga.current) setRecalculando(false) }
   }, [periodo, customRange])
 
-  // Carrega custos e imposto salvos (uma vez).
-  useEffect(() => {
-    fetch('/api/user/metadata?key=ml_gestao_cmv').then(r => r.json()).then(d => {
-      if (d?.value && typeof d.value === 'object') {
-        const m: Record<string, string> = {}
-        for (const k of Object.keys(d.value)) { const v = Number(d.value[k]); if (isFinite(v) && v > 0) m[k] = String(v) }
-        setCustos(m)
-      }
-    }).catch(() => {})
-    fetch('/api/user/metadata?key=ml_gestao_imposto').then(r => r.json()).then(d => {
-      const v = Number(d?.value); if (isFinite(v) && v > 0) setImposto(String(v))
-    }).catch(() => {})
-  }, [])
-
   const salvarCusto = (itemId: string, valor: string) => {
-    const next = { ...custos }
-    if (valor.trim() === '') delete next[itemId]
-    else next[itemId] = valor
-    setCustos(next)
-    if (custoTimer.current) clearTimeout(custoTimer.current)
-    setSalvando(true)
-    custoTimer.current = setTimeout(async () => {
-      // Grava só números > 0 (0/vazio = "não sei", não zero). Aceita vírgula BR.
-      const limpo: Record<string, number> = {}
-      for (const k of Object.keys(next)) { const v = Number(String(next[k]).replace(',', '.')); if (isFinite(v) && v > 0) limpo[k] = v }
-      await fetch('/api/user/metadata', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'ml_gestao_cmv', value: limpo }) }).catch(() => {})
-      recarregarDre()
-    }, 1000)
+    if (!custosSalvos.pronto) return
+    setCustosTxt(prev => ({ ...prev, [itemId]: valor }))
+    custosSalvos.definir(itemId, lerNumeroBR(valor))   // vazio ou 0 = "não sei": tira o custo deste anúncio
   }
-
   const salvarImposto = (valor: string) => {
-    setImposto(valor)
-    if (impTimer.current) clearTimeout(impTimer.current)
-    setSalvando(true)
-    impTimer.current = setTimeout(async () => {
-      const v = Number(String(valor).replace(',', '.'))
-      const value = isFinite(v) && v > 0 ? v : null   // vazio/0 → volta a herdar da Amazon
-      await fetch('/api/user/metadata', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'ml_gestao_imposto', value }) }).catch(() => {})
-      recarregarDre()
-    }, 1000)
+    if (!impostoSalvo.pronto) return
+    setImpostoTxt(valor)
+    const v = lerNumeroBR(valor)
+    impostoSalvo.definir(v !== null && v > 0 ? v : null)   // vazio/0 → volta a herdar da Amazon
   }
-
+  // Gravou → recalcula o lucro no servidor. Se a gravação falhou, o aviso fica na tela e nada é recalculado.
+  const gravavaAntes = useRef(false)
   useEffect(() => {
-    fetch('/api/ml/gestao/status').then(r => r.json()).then(st => {
+    if (gravavaAntes.current && !gravando && !custosSalvos.erroSalvar && !impostoSalvo.erroSalvar) void recarregarDre()
+    gravavaAntes.current = gravando
+  }, [gravando]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const lerStatus = async () => {
+    setErroStatus(false); setLoading(true)
+    try {
+      const r = await fetch('/api/ml/gestao/status')
+      const st = await r.json()
+      if (!r.ok || typeof st?.connected !== 'boolean') throw new Error('status')
       setStatus(st)
       if (st.connected) { carregar(periodo); carregarChart(); carregarPiloto() }
       else setLoading(false)
-    }).catch(() => setLoading(false))
-  }, []) // eslint-disable-line
+    } catch { setErroStatus(true); setLoading(false) }
+  }
+  useEffect(() => { void lerStatus() }, []) // eslint-disable-line
   // Recarrega ao trocar o período OU o range personalizado (só quando as 2 datas existem).
   useEffect(() => {
     if (!status?.connected) return
@@ -591,6 +591,14 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
     const gr = GRUPOS_ML.find(x => x.id === id)!
     if (!gr.tabs.includes(tab)) setTab(gr.tabs[0])
   }
+
+  // ── Não deu para saber se está conectado: diz isso, sem convite para reconectar (23/12) ──
+  if (!loading && !status && erroStatus) return (
+    <div className={novo ? 'ouro-pagina' : undefined}>
+      {novo && <CabecalhoOuro grupo={soAds ? 'Ads' : 'Mercado Livre'} titulo={soAds ? 'Mercado' : 'Gestão'} destaque={soAds ? 'Ads' : 'ML'} sub={<>Visão financeira da sua operação no Mercado Livre.</>} />}
+      <AvisoErro onAcao={() => void lerStatus()}><strong style={{ color: T.t1 }}>Não consegui falar com o Mercado Livre agora.</strong> Sua conexão não mudou. Não precisa conectar de novo.</AvisoErro>
+    </div>
+  )
 
   // ── Não conectado: o convite ────────────────────────────────────────────────
   if (!loading && !status?.connected) {
@@ -682,7 +690,7 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
               ? <>O gasto real do Mercado Ads no seu resultado — <strong>dados reais do ML</strong>, nunca estimados.</>
               : <>Visão financeira da sua operação no Mercado Livre — <strong>dados reais do ML</strong>.</>}
             acoes={acoesOuro} />
-          <div className={o.conexao}>
+          <div className={o.conexao} style={status?.connected ? undefined : { visibility: 'hidden' }}>
             <span className={o.conexaoSelo}><i aria-hidden="true" />Conta Mercado Livre conectada</span>
             {status?.nickname && <span className={o.conexaoConta}>conta {status.nickname}</span>}
             <button className={o.linkSutil} onClick={async () => { if (confirm('Desconectar a conta do Mercado Livre? Os pedidos guardados serão apagados.')) { await fetch('/api/ml/gestao/disconnect', { method: 'POST' }); location.reload() } }}>
@@ -821,6 +829,10 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
         ? <div className="ouro-cartao"><VazioOuro icone={soAds ? IcOuro.alvo : IcOuro.grafico} titulo="Carregando suas vendas do ML…" texto="Lendo pedidos, tarifas e envios direto do Mercado Livre." /></div>
         : <div style={{ padding: 40, textAlign: 'center' as const, color: T.t3, fontSize: 13 }}>Carregando suas vendas do ML…</div>)}
 
+      {!loading && erroDre && (
+        <AvisoErro onAcao={() => void carregar(periodo)}><strong style={{ color: T.t1 }}>Não consegui ler suas vendas do Mercado Livre agora.</strong> Sua conta continua conectada. Nenhum número foi mostrado para não te mostrar algo errado.</AvisoErro>
+      )}
+      <AvisoSalvo dados={[custosSalvos, impostoSalvo]} oQue="seus custos e imposto do Mercado Livre" consequencia="Para proteger o que já está salvo, a edição fica travada até carregar." />
       {!loading && dre?.connected && (
         <>
           {/* Aviso GLOBAL (todas as abas menos Gerenciamento, igual à Amazon): de
@@ -953,7 +965,7 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
                 ]}>
                   {dre.produtos.slice(0, 15).map(p => {
                     const preco = p.qty > 0 ? p.receita / p.qty : 0
-                    const custoU = custos[p.itemId] ? Number(String(custos[p.itemId]).replace(',', '.')) : null
+                    const custoU = custos[p.itemId] ? lerNumeroBR(custos[p.itemId]) : null
                     const repres = fatTot > 0 ? p.receita / fatTot * 100 : 0
                     const temLucro = p.temCusto && p.lucroFinal != null
                     const mrg = temLucro && p.receita > 0 ? (p.lucroFinal as number) / p.receita * 100 : null
@@ -1093,7 +1105,7 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
                   extra={salvando ? <span style={{ fontFamily: 'var(--tg-mono)', fontSize: 10.5, letterSpacing: '0.12em', textTransform: 'uppercase' as const, color: T.t3, display: 'inline-flex', alignItems: 'center', gap: 6 }}><span className="ouro-gira" style={{ borderColor: 'rgba(255,200,61,.25)', borderTopColor: 'var(--ou-ouro)', width: 12, height: 12 }} aria-hidden="true" />salvando…</span> : undefined}>
                   <div className={oc.imposto}>
                     <label htmlFor="ml-imposto" className={oc.impostoCampo}>
-                      <input id="ml-imposto" className="ouro-entrada" value={imposto} onChange={e => salvarImposto(e.target.value)}
+                      <input id="ml-imposto" className="ouro-entrada" value={imposto} disabled={!impostoSalvo.pronto} onChange={e => salvarImposto(e.target.value)}
                         onFocus={e => e.currentTarget.select()}
                         inputMode="decimal" placeholder={String(dre.aliquota || 0)} />
                       <span style={{ fontFamily: 'var(--tg-display)', fontSize: 18, fontWeight: 800, color: T.t2 }}>%</span>
@@ -1115,7 +1127,7 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
                   <i className="ti ti-receipt-tax" style={{ fontSize: 16, color: T.a }} aria-hidden="true" />
                   <label htmlFor="ml-imposto" style={{ fontSize: 12.5, color: T.t2, fontWeight: 600 }}>Imposto sobre a venda</label>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <input id="ml-imposto" value={imposto} onChange={e => salvarImposto(e.target.value)}
+                    <input id="ml-imposto" value={imposto} disabled={!impostoSalvo.pronto} onChange={e => salvarImposto(e.target.value)}
                       onFocus={e => e.currentTarget.select()}
                       inputMode="decimal" placeholder={String(dre.aliquota || 0)}
                       style={{ width: 64, textAlign: 'right' as const, background: T.modal, border: `1px solid ${T.line}`, borderRadius: 8, padding: '6px 8px', fontSize: 13, color: T.t1, outline: 'none', fontVariantNumeric: 'tabular-nums' as const }} />
@@ -1154,7 +1166,7 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
                       <td style={{ padding: '6px 8px', borderTop: `1px solid ${T.line}`, textAlign: 'right' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, border: `1px solid ${p.temCusto ? (novo ? 'rgba(255,200,61,.22)' : T.line) : tint(T.a, 40)}`, borderRadius: novo ? 10 : 8, padding: novo ? '6px 9px' : '3px 6px', background: novo ? 'var(--ou-sup1)' : T.modal }}>
                           <span style={{ fontSize: 10.5, color: T.t4 }}>R$</span>
-                          <input value={custos[p.itemId] ?? ''} onChange={e => salvarCusto(p.itemId, e.target.value)}
+                          <input value={custos[p.itemId] ?? ''} disabled={!custosSalvos.pronto} onChange={e => salvarCusto(p.itemId, e.target.value)}
                             onFocus={e => e.currentTarget.select()}
                             inputMode="decimal" placeholder="0,00" aria-label={`Custo unitário de ${p.titulo}`}
                             style={{ width: 60, textAlign: 'right' as const, background: 'transparent', border: 'none', outline: 'none', fontSize: 12.5, color: T.t1, fontVariantNumeric: 'tabular-nums' as const, fontFamily: 'inherit', cursor: 'text' }} />
@@ -1632,7 +1644,7 @@ export default function MLGestao({ soAds = false }: { soAds?: boolean } = {}) {
 
       {detail && dre && (
         <ProdutoDetalhe produto={detail} pedidos={dre.pedidos} aliquota={dre.aliquota}
-          custoUn={custos[detail.itemId] ? Number(String(custos[detail.itemId]).replace(',', '.')) : null}
+          custoUn={custos[detail.itemId] ? lerNumeroBR(custos[detail.itemId]) : null}
           onClose={() => setDetail(null)} />
       )}
     </div>

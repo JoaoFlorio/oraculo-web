@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react'
 
 /* ─── Tokens premium (grafite + ouro, identidade Oráculo) ─────────────────── */
+import RadarProdutos from './RadarProdutos'
 import CancelarNaGreenn from './CancelarNaGreenn'
 import PedidosTrocaEmail from './PedidosTrocaEmail'
 import { sairDaConta } from '@/lib/sairDaConta'
@@ -198,7 +199,7 @@ export default function AdminClient({ role, name, previewData }: { role: string;
   // Funcionário (staff) só cadastra cliente; admin vê o centro de decisão completo.
   const isAdmin = role === 'admin'
   // 27/09: ?aba=assinaturas (link do push "troca de plano") abre direto a lista "Cancelar na Greenn".
-  const [tab, setTab] = useState<'overview' | 'clients' | 'new' | 'team' | 'demo' | 'custo' | 'procura' | 'assinaturas'>(isAdmin ? 'overview' : 'new')
+  const [tab, setTab] = useState<'overview' | 'clients' | 'new' | 'team' | 'demo' | 'custo' | 'procura' | 'radar' | 'assinaturas'>(isAdmin ? 'overview' : 'new')
   useEffect(() => {
     const t = setTimeout(() => { try { if (isAdmin && new URLSearchParams(window.location.search).get('aba') === 'assinaturas') setTab('assinaturas') } catch { /* ok */ } }, 0)
     return () => clearTimeout(t)
@@ -558,7 +559,7 @@ export default function AdminClient({ role, name, previewData }: { role: string;
 
         {/* Tabs */}
         <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
-          {([['overview', 'Visão geral'], ['clients', 'Clientes'], ['new', 'Novo cliente'], ['team', 'Equipe'], ['demo', 'Conta Demo'], ['custo', 'Custo IA'], ['procura', 'O que procuram'], ['assinaturas', 'Cancelar na Greenn']] as const).map(([id, label]) => (
+          {([['overview', 'Visão geral'], ['clients', 'Clientes'], ['new', 'Novo cliente'], ['team', 'Equipe'], ['demo', 'Conta Demo'], ['custo', 'Custo IA'], ['radar', 'Radar de produtos'], ['procura', 'O que procuram'], ['assinaturas', 'Cancelar na Greenn']] as const).map(([id, label]) => (
             <button key={id} onClick={() => setTab(id)} className="orc-tab" data-on={tab === id ? '1' : '0'} style={chip(tab === id)}>{label}</button>
           ))}
         </div>
@@ -958,6 +959,7 @@ export default function AdminClient({ role, name, previewData }: { role: string;
         {/* ═══ CUSTO IA (22/09) — o que a Google cobra, por dia / tipo / seller ═══ */}
         {tab === 'custo' && <CustoTab />}
         {tab === 'procura' && <ProcuraTab />}
+        {tab === 'radar' && isAdmin && <RadarProdutos C={C} card={card} />}
         {tab === 'assinaturas' && <CancelarNaGreenn C={C} />}
         {tab === 'overview' && isAdmin && <CancelarNaGreenn C={C} compacto />}
       </div>

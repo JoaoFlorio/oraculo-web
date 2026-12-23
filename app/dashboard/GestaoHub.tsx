@@ -1,7 +1,7 @@
 'use client'
 import React, { useState, useMemo, useEffect, useRef, useContext, createContext } from 'react'
 import { CabecalhoOuro } from './ouro/Ouro'
-import { createPortal } from 'react-dom'
+import { PortalJanela, useTravaRolagem, Z_JANELA } from './Janela'
 import dynamic from 'next/dynamic'
 import {
   AreaChart, Area, PieChart, Pie, Cell,
@@ -15,6 +15,9 @@ import { maturidadeDoPeriodo, type SeloMaturidade } from '@/lib/maturidadePeriod
 import { snapshotDoPeriodo, narrarMudancas, reconciliar, normalizarMarcos, chaveDoPeriodo, type SnapshotPeriodo, type MarcosPeriodo, type Diario, type Reconciliacao } from '@/lib/diarioPeriodo'
 import CarregandoDados, { OrigemDasTaxas, AvisoIsencao } from './CarregandoDados'
 import Avaliacoes from './Avaliacoes'
+import { useListaSalva, useMapaSalvo, useValorSalvo } from '@/lib/usePreferencia'
+import { lerPreferencia, salvarPreferencia } from '@/lib/preferencias'
+import { AvisoErro, AvisoSalvo } from '@/lib/AvisoSalvo'
 import { GRUPOS, TELA_INICIAL, grupoDaTab, grupoPorId, telaAoEntrarNoGrupo, tabPorId } from '@/lib/navegacaoGestao'
 import { totaisDoEstoque, valorDeVenda, valorDeMercadoria } from '@/lib/estoqueFba'
 import { linhasPorCampanha, linhasPorProduto, tacos, periodosCasam, type ProdutoDre as AdsProdutoDre } from '@/lib/adsMetricas'
@@ -175,7 +178,7 @@ function PeriodPicker({value,custom,onChange}:{value:string;custom:{from:Date;to
     </button>
     {open && <>
       <div onClick={()=>setOpen(false)} style={{position:'fixed' as const,inset:0,zIndex:40}}/>
-      <div style={{position:'absolute' as const,top:'calc(100% + 6px)',right:0,zIndex:41,background:t.card,border:`1px solid ${t.line}`,borderRadius:12,boxShadow:'0 12px 32px rgba(0,0,0,0.35)',padding:6,minWidth:showCal?276:188}}>
+      <div className={showCal?'ora-cal':undefined} style={{position:'absolute' as const,top:'calc(100% + 6px)',right:0,zIndex:41,background:t.card,border:`1px solid ${t.line}`,borderRadius:12,boxShadow:'0 12px 32px rgba(0,0,0,0.35)',padding:6,minWidth:showCal?276:188}}>
         {!showCal ? <>
           {PRESETS.map(([k,lbl])=>(
             <button key={k} onClick={()=>{onChange(k,null);setOpen(false)}} style={menuItem(t,value===k)}>
@@ -474,20 +477,16 @@ function ReconciliacaoCard({rec,hide}:{rec:Reconciliacao;hide:boolean}){
 function ModalOverlay({onClose,zIndex=60,children}:{onClose:()=>void;zIndex?:number;children:React.ReactNode}){
   // Trava a rolagem do fundo enquanto o modal está aberto — sem isso o gesto de
   // rolar no celular move a página atrás e o modal "foge" da mão.
-  useEffect(()=>{
-    const antes=document.body.style.overflow
-    document.body.style.overflow='hidden'
-    return ()=>{ document.body.style.overflow=antes }
-  },[])
-  if(typeof document==='undefined') return null
-  return createPortal(
+  useTravaRolagem()
+  return (
+    <PortalJanela>
     <div onClick={onClose} role="dialog" aria-modal="true"
-      style={{position:'fixed',inset:0,zIndex,background:'rgba(0,0,0,0.55)',display:'flex',
+      style={{position:'fixed',inset:0,zIndex:Z_JANELA+zIndex,background:'rgba(0,0,0,0.55)',display:'flex',
         alignItems:'flex-start',justifyContent:'center',padding:'clamp(10px,4vh,40px) clamp(8px,3vw,16px)',
         overflowY:'auto',backdropFilter:'blur(2px)',overscrollBehavior:'contain' as const}}>
       {children}
-    </div>,
-    document.body,
+    </div>
+    </PortalJanela>
   )
 }
 
@@ -550,8 +549,9 @@ function Table({head,children,minWidth}:{head:{label:string;right?:boolean;w?:st
 }
 function Hint({children}:{children:React.ReactNode}){
   const t=useT()
-  return <div style={{fontSize:12,color:t.t2,marginBottom:14,display:'flex',alignItems:'center',gap:7}}>
-    <i className="ti ti-bulb" style={{fontSize:15,color:t.gold}} aria-hidden="true"/>{children}
+  return <div style={{fontSize:12,color:t.t2,marginBottom:14,display:'flex',alignItems:'flex-start',gap:7,lineHeight:1.5}}>
+    {/* 23/12: o texto vai num <span> — solto no flex, cada <b> virava uma coluna e a dica saía picotada e mais larga que o celular */}
+    <i className="ti ti-bulb" style={{fontSize:15,color:t.gold,flexShrink:0,marginTop:1}} aria-hidden="true"/><span style={{minWidth:0}}>{children}</span>
   </div>
 }
 // Estado vazio quando o cliente ainda NÃO conectou a conta (evita mostrar mock como se fosse dele).
@@ -561,6 +561,14 @@ function ConnectEmpty({texto}:{texto?:string}){
     <i className="ti ti-plug" style={{fontSize:26,color:t.gold,display:'block',marginBottom:10}} aria-hidden="true"/>
     {texto||'Conecte sua conta Amazon (no topo da Gestão) para ver seus dados reais aqui.'}
   </div>
+}
+/** Está conectado? null = não deu para saber (erro). Tenta 2 vezes. */
+async function lerConexao(url:string):Promise<boolean|null>{
+  for(let i=0;i<2;i++){
+    try{ const r=await fetch(url,{cache:'no-store'}); const d=await r.json(); if(r.ok&&typeof d?.connected==='boolean') return d.connected; if(r.status===401) return null }catch{}
+    if(!i) await new Promise(ok=>setTimeout(ok,1500))
+  }
+  return null
 }
 function LoadingBox(){
   const t=useT()
@@ -597,7 +605,7 @@ function KPI({label,value,color,hide,tip}:{label:string;value:string;delta?:stri
             style={{position:'absolute' as const,top:5,right:6,background:'transparent',border:'none',cursor:'pointer',padding:4,lineHeight:1}}>
             <i className="ti ti-info-circle" style={{fontSize:14,color:aberto?t.gold:t.t3,opacity:aberto?1:0.7}} aria-hidden="true"/>
           </button>
-        : <i className="ti ti-info-circle" style={{position:'absolute' as const,top:9,right:11,fontSize:14,color:t.t3,opacity:0.35}} aria-hidden="true"/>}
+        : null /* 23/12: sem explicação, sem ícone — ⓘ que não abre parece clique quebrado */}
       {aberto&&tip&&(
         <div onClick={e=>e.stopPropagation()}
           style={{position:'absolute' as const,top:30,right:6,left:6,zIndex:30,background:t.dark?'#1c1e26':'#fff',border:`1px solid ${t.line2}`,borderRadius:10,padding:'10px 12px',fontSize:11,color:t.t2,lineHeight:1.55,textAlign:'left' as const,boxShadow:'0 8px 24px rgba(0,0,0,0.35)',whiteSpace:'pre-line' as const}}>
@@ -608,7 +616,7 @@ function KPI({label,value,color,hide,tip}:{label:string;value:string;delta?:stri
         ? {fontFamily:'var(--tg-mono),monospace',fontSize:10.5,letterSpacing:'.14em',textTransform:'uppercase' as const,color:t.t3,fontWeight:600,marginBottom:10,lineHeight:1.3,paddingRight:18}
         : {fontFamily:FG,fontSize:12.5,color:t.t2,fontWeight:500,marginBottom:9,lineHeight:1.25}}>{label}</div>
       <div style={ehOuro(t)
-        ? {fontFamily:'var(--tg-display),Archivo,sans-serif',fontStretch:'106%',fontWeight:800,fontSize:30,lineHeight:1,letterSpacing:'-0.03em',color:t.t1,fontVariantNumeric:'tabular-nums',filter:hide?'blur(7px)':'none'}
+        ? {fontFamily:'var(--tg-display),Archivo,sans-serif',fontStretch:'106%',fontWeight:800,fontSize:value.length>13?'clamp(13px, 3.7vw, 30px)':'clamp(15px, 4.5vw, 30px)',lineHeight:1,letterSpacing:'-0.03em',color:t.t1,fontVariantNumeric:'tabular-nums',filter:hide?'blur(7px)':'none'}
         : {fontFamily:FG,fontWeight:700,fontSize:25,letterSpacing:'-0.01em',color:t.t1,fontVariantNumeric:'tabular-nums',filter:hide?'blur(7px)':'none'}}>{value}</div>
     </div>
   )
@@ -1365,7 +1373,7 @@ function ModalLancamento({t,tipo,itens,nomeDe,onCancel,onSalvar}:{t:Theme;tipo:'
       <div onClick={e=>e.stopPropagation()} style={{background:t.card,border:`1px solid ${t.line}`,borderRadius:16,width:'min(560px,96vw)',margin:'auto',boxShadow:'0 24px 70px rgba(0,0,0,0.35)'}}>
         <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'16px 20px',borderBottom:`1px solid ${t.line}`}}>
           <span style={{fontSize:15,fontWeight:700,color:t.t1}}>{tipo==='credito'?'Adicionar crédito extra':'Adicionar custo eventual'}</span>
-          <button onClick={onCancel} style={{background:'none',border:'none',color:t.t3,fontSize:22,cursor:'pointer',lineHeight:1,padding:0}}>×</button>
+          <button onClick={onCancel} aria-label="Fechar" style={{background:'none',border:'none',color:t.t3,fontSize:22,cursor:'pointer',lineHeight:1,width:40,height:40,margin:'-8px -8px -8px 0',flexShrink:0}}>×</button>
         </div>
         <div style={{padding:'18px 20px',display:'flex',flexDirection:'column' as const,gap:14}}>
           <div>
@@ -1507,7 +1515,7 @@ function ProdutoDetalhe({produto,realDre,adsReal,costs,imposto,hide,onClose,ajus
             <div style={{fontSize:14.5,fontWeight:600,color:t.t1,lineHeight:1.3,filter:hide?'blur(5px)':'none',userSelect:hide?'none' as const:undefined}}>{produto.name}</div>
             <div style={{fontSize:12,color:t.t2,marginTop:3,fontWeight:600,filter:hide?'blur(4px)':'none',userSelect:hide?'none' as const:undefined}}>SKU {produto.sku}{produto.asin?` · ASIN ${produto.asin}`:''}{from&&to?` · ${from.slice(0,10).split('-').reverse().join('/')} a ${to.slice(0,10).split('-').reverse().join('/')}`:''}</div>
           </div>
-          <button onClick={onClose} style={{background:'none',border:'none',color:t.t3,fontSize:22,cursor:'pointer',lineHeight:1,padding:0}} title="Fechar">×</button>
+          <button onClick={onClose} aria-label="Fechar" style={{background:'none',border:'none',color:t.t3,fontSize:22,cursor:'pointer',lineHeight:1,width:40,height:40,margin:'-8px -8px -8px 0',flexShrink:0}} title="Fechar">×</button>
         </div>
 
         {/* Waterfall — tudo que é descontado até a margem final */}
@@ -1914,7 +1922,7 @@ function CurvaABC({realDre,costs={},adsReal,inv,connected,mockD,hide,imposto=0,a
     return ()=>{ vivo=false }
   },[comparar,pFrom,pTo])
   if(connected && !realDre) return <div style={{background:t.card,border:`1px solid ${t.line}`,borderRadius:14,padding:'22px',textAlign:'center' as const,color:t.t3,fontSize:12.5,fontFamily:FG}}>Carregando dados da Amazon…</div>
-  if(!realDre){ void mockD; return <ConnectEmpty/> }
+  if(!realDre){ void mockD; return connected===false ? <ConnectEmpty/> : <LoadingBox/> }
 
   const L=realDre.linhas||{}
   const from=realDre?.period?.from, to=realDre?.period?.to
@@ -3321,11 +3329,23 @@ function PilotoNeo({hide,isAdmin,margem,fotos}:{hide:boolean;isAdmin?:boolean;ma
       .then(r=>r.json()).then(x=>{ if(typeof x?.eventoBf==='boolean') setEvento((e:any)=>({...e,ligado:x.eventoBf})); else setEvento((e:any)=>({...e,ligado:!novo})) })
       .catch(()=>setEvento((e:any)=>({...e,ligado:!novo})))
   }
-  function alternarProduto(sku:string,valorAtual:boolean){
+  // 23/12: só vale o que o servidor confirmou. Falhou (rede, 401, 5xx) → o botão volta e a tela avisa.
+  const [erroGer,setErroGer]=useState<Record<string,boolean>>({})
+  const [erroObj,setErroObj]=useState(false)
+  const gravandoGer=useRef<Set<string>>(new Set())
+  async function alternarProduto(sku:string,valorAtual:boolean){
+    if(gravandoGer.current.has(sku)) return
+    gravandoGer.current.add(sku)
     const novo=!valorAtual
-    setGerencia(g=>({...g,[sku]:novo}))
-    fetch('/api/ads/produto-config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sku,gerenciar:novo})}).catch(()=>{ setGerencia(g=>({...g,[sku]:valorAtual})) })
+    setErroGer(e=>({...e,[sku]:false})); setGerencia(g=>({...g,[sku]:novo}))
+    try{
+      const r=await fetch('/api/ads/produto-config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sku,gerenciar:novo})})
+      const j=await r.json()
+      if(!r.ok||j?.ok!==true) throw new Error('produto-config')
+    }catch{ setGerencia(g=>({...g,[sku]:valorAtual})); setErroGer(e=>({...e,[sku]:true})) }
+    gravandoGer.current.delete(sku)
   }
+  const avisoGer=(sku:string)=>erroGer[sku]?<span role="alert" style={{fontSize:11,fontWeight:600,color:t.red}}>Não consegui salvar. Tente de novo.</span>:null
   // Pausar/religar os anúncios de um produto na mão (modo "eu cuido" / sem estoque).
   async function pausarProduto(sku:string,state:'PAUSED'|'ENABLED'){
     if(pausando[sku]==='indo') return
@@ -3333,27 +3353,44 @@ function PilotoNeo({hide,isAdmin,margem,fotos}:{hide:boolean;isAdmin?:boolean;ma
     try{ const r=await fetch('/api/ads/pausar-produto',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sku,state})}); const j=await r.json(); setPausando(p=>({...p,[sku]:j?.ok?'ok':'erro'})) }
     catch{ setPausando(p=>({...p,[sku]:'erro'})) }
   }
+  const [vez,setVez]=useState(0)              // "Tentar de novo" refaz a carga inteira
+  const [relErro,setRelErro]=useState(false)
+  function lerRelatorio(vivo:()=>boolean=()=>true){
+    setRelErro(false)
+    fetch('/api/ads/neo-relatorio?dias=7',{cache:'no-store'}).then(async r=>{ const x=await r.json(); if(!r.ok||typeof x?.acoes!=='number') throw new Error('relatorio'); if(vivo()) setRel(x) })
+      .catch(()=>{ if(vivo()) setRelErro(true) })
+  }
   useEffect(()=>{
     let vivo=true
     const url='/api/ads/copiloto'+(margem!=null&&isFinite(margem)?`?margem=${margem}`:'')
     // 17/11 (caso gtacessorios): resposta com erro/timeout deixava a tela em "Preparando sua análise…" PRA SEMPRE (sem msg,
     // sem nova tentativa). Agora tenta de novo 3× e, se não der, diz o que houve.
+    const FALHOU={pronto:false,falhou:true,msg:'Não consegui carregar a análise agora (a Amazon está lenta). Tente de novo em alguns minutos.'}
     const carregarCop=(tent:number)=>fetch(url,{cache:'no-store'}).then(r=>r.json()).then(x=>{
       if(!vivo) return
       if(x&&x.error&&!x.pronto){
         if(tent<3){ setD({pronto:false,msg:'A Amazon está demorando pra responder — tentando de novo…'}); setTimeout(()=>{ if(vivo) carregarCop(tent+1) },8000); return }
-        setD({...x,pronto:false,msg:'Não consegui carregar a análise agora (a Amazon está lenta). Volte nesta aba em alguns minutos.'}); return
+        setD({...x,...FALHOU}); return
       }
       setD(x)
-    }).catch(()=>{ if(vivo&&tent<3) setTimeout(()=>{ if(vivo) carregarCop(tent+1) },8000) }).finally(()=>{ if(vivo)setCarregando(false) })
+    }).catch(()=>{ if(!vivo) return
+      if(tent<3){ setD({pronto:false,msg:'Sem resposta agora — tentando de novo…'}); setTimeout(()=>{ if(vivo) carregarCop(tent+1) },8000) } else setD(FALHOU) }).finally(()=>{ if(vivo)setCarregando(false) })
     carregarCop(1)
     fetch('/api/ads/autopilot',{cache:'no-store'}).then(r=>r.json()).then(x=>{ if(vivo&&x?.objetivo){ setObjetivo(x.objetivo); setBot({automatico:!!x.automatico,lastRunAt:x.lastRunAt||null,lastResult:x.lastResult||null}); if(x.evento) setEvento(x.evento); setContencao(x.contencao||null) } }).catch(()=>{})
-    fetch('/api/ads/neo-relatorio?dias=7',{cache:'no-store'}).then(r=>r.json()).then(x=>{ if(vivo&&x&&typeof x.acoes==='number') setRel(x) }).catch(()=>{})
+    lerRelatorio(()=>vivo)
     // Prévia REAL do motor (dry, não gasta) — vira uma linha discreta.
     fetch('/api/ads/autopilot/run',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({dry:true,margem})}).then(r=>r.json()).then(x=>{ if(vivo&&x&&typeof x.mudancas==='number') setSimReal(x) }).catch(()=>{})
     return ()=>{vivo=false}
-  },[margem])
-  function escolherObjetivo(o:string){ setObjetivo(o); fetch('/api/ads/autopilot',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({objetivo:o})}).catch(()=>{}) }
+  },[margem,vez])
+  async function escolherObjetivo(o:string){
+    const antes=objetivo
+    setErroObj(false); setObjetivo(o)
+    try{
+      const r=await fetch('/api/ads/autopilot',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({objetivo:o})})
+      const j=await r.json()
+      if(!r.ok||j?.error||(j?.objetivo&&j.objetivo!==o)) throw new Error('objetivo')
+    }catch{ setObjetivo(antes); setErroObj(true) }
+  }
   const OBJS=[
     {id:'economizar',emoji:'🛡️',rot:'Economizar',sub:'ACoS baixo, protege a margem'},
     {id:'equilibrar',emoji:'⚖️',rot:'Equilibrar',sub:'crescer com o pé no chão'},
@@ -3372,7 +3409,7 @@ function PilotoNeo({hide,isAdmin,margem,fotos}:{hide:boolean;isAdmin?:boolean;ma
   if(carregando) return <div style={{...card,display:'flex',alignItems:'center',gap:11,color:t.t3,fontSize:12.5}}><IrisNeo tam={30} sev="ok" carga={0}/>O NEO está lendo suas campanhas…</div>
   if(!d) return null
   if(d.connected===false) return null
-  if(!d.pronto) return <div style={{...card,display:'flex',alignItems:'center',gap:11,color:t.t2,fontSize:12.5}}><IrisNeo tam={30} sev="ok" carga={0.3}/>{d.msg||'Preparando sua análise de anúncios…'}</div>
+  if(!d.pronto) return <div style={{...card,display:'flex',alignItems:'center',gap:11,color:t.t2,fontSize:12.5}}><IrisNeo tam={30} sev="ok" carga={0.3}/><span style={{flex:1}}>{d.msg||'Preparando sua análise de anúncios…'}</span>{d.falhou&&<button onClick={()=>{ setCarregando(true); setD(null); setVez(v=>v+1) }} style={{flexShrink:0,background:t.gold,color:t.dark?'#1c1606':'#3a2a05',border:'none',borderRadius:9,padding:'8px 14px',fontSize:12,fontWeight:700,cursor:'pointer',fontFamily:'inherit'}}>Tentar de novo</button>}</div>
 
   const neg:any[]=d.negativar||[], prom:any[]=d.promover||[], lan:any[]=d.lances||[]
   const totalAcoes=neg.length+prom.length+lan.length
@@ -3491,6 +3528,7 @@ function PilotoNeo({hide,isAdmin,margem,fotos}:{hide:boolean;isAdmin?:boolean;ma
               style={{fontSize:11.5,fontWeight:700,padding:'5px 11px',borderRadius:99,cursor:'pointer',fontFamily:'inherit',background:on?tint(t.gold,14):'transparent',border:`1px solid ${on?t.gold:t.line}`,color:on?t.gold:t.t3}}>
               {o.emoji} {o.rot}
             </button>)})}
+          {erroObj&&<span role="alert" style={{fontSize:11,fontWeight:600,color:t.red}}>Não consegui salvar. Tente de novo.</span>}
           <span style={{fontSize:11,color:t.t3,marginLeft:'auto'}}>{OBJS.find(o=>o.id===objetivo)?.sub}</span>
         </div>
 
@@ -3527,7 +3565,9 @@ function PilotoNeo({hide,isAdmin,margem,fotos}:{hide:boolean;isAdmin?:boolean;ma
             <div style={{fontSize:13,fontWeight:800,color:t.t1,fontFamily:FH}}>O que eu fiz nos últimos 7 dias</div>
             <span style={{fontSize:11,color:t.t3}}>· última passada {fmtDH(rel?.bot?.ultimaPassada||bot?.lastRunAt)}{rel?.bot?.proximaPassada?<> · próxima {emHoras(rel.bot.proximaPassada)}</>:null}</span>
           </div>
-          {!rel ? <div style={{fontSize:12,color:t.t3}}>Lendo o histórico…</div>
+          {!rel ? (relErro
+            ? <div role="alert" style={{fontSize:12,color:t.t2,display:'flex',alignItems:'center',gap:10,flexWrap:'wrap' as const}}>Não consegui ler o histórico agora. <button onClick={()=>lerRelatorio()} style={{background:'none',border:`1px solid ${t.gold}`,borderRadius:9,padding:'5px 11px',fontSize:11.5,fontWeight:700,color:t.gold,cursor:'pointer',fontFamily:'inherit'}}>Tentar de novo</button></div>
+            : <div style={{fontSize:12,color:t.t3}}>Lendo o histórico…</div>)
           : rel.acoes===0 ? <div style={{fontSize:12.5,color:t.t2,lineHeight:1.5}}>Ainda não executei nada nesta semana{rel.rodadas>0?` (${rel.rodadas} passada${rel.rodadas>1?'s':''} sem ajuste necessário — está na régua)`:' — a primeira passada acontece em até 24 h depois de ligar'}.{previaTotal>0&&<> Na próxima passada devo fazer <b style={{color:t.gold}}>{previaTotal} ações</b>.</>}</div>
           : <>
             <div style={{display:'flex',gap:10,flexWrap:'wrap' as const,marginBottom:10}}>
@@ -3565,7 +3605,7 @@ function PilotoNeo({hide,isAdmin,margem,fotos}:{hide:boolean;isAdmin?:boolean;ma
           <i className="ti ti-rocket" style={{fontSize:18,color:t.gold,marginTop:1}} aria-hidden="true"/>
           <div style={{flex:1,minWidth:0}}>
             <div style={{fontSize:13.5,fontWeight:700,color:t.t1}}>{d.semCampanha.length} produto{d.semCampanha.length>1?'s':''} com estoque SEM campanha</div>
-            <div style={{fontSize:12,color:t.t2,marginTop:2,lineHeight:1.4}}>{ligado?'Eu crio a campanha automática deles sozinho (até 2 por dia, lance R$0,55, R$25/dia) e otimizo depois.':'Sem anúncio esses produtos quase não vendem. Ligue o NEO e eu crio a campanha deles sozinho.'}</div>
+            <div style={{fontSize:12,color:t.t2,marginTop:2,lineHeight:1.4}}>{ligado?'Eu crio a campanha automática deles sozinho (até 2 por dia, lance R$0,55, R$20/dia) e otimizo depois.':'Sem anúncio esses produtos quase não vendem. Ligue o NEO e eu crio a campanha deles sozinho.'}</div>
             <div style={{marginTop:8,display:'flex',flexDirection:'column' as const,gap:6}}>
               {d.semCampanha.slice(0,6).map((p:any,i:number)=>(
                 <div key={i} style={{display:'flex',alignItems:'center',gap:9,fontSize:12.5}}>
@@ -3629,7 +3669,7 @@ function PilotoNeo({hide,isAdmin,margem,fotos}:{hide:boolean;isAdmin?:boolean;ma
                   <div style={{fontSize:11.5,color:t.t3,marginTop:5,lineHeight:1.4}}>{jaPausado?'Repõe o estoque e eu religo o anúncio sozinho.':ligado?'Vou pausar o anúncio pra não gastar com produto que não tem — e religo quando o estoque voltar.':'Ligue o NEO pra eu pausar sozinho (ou pause abaixo).'}</div>
                 </div>
                 <div style={{display:'flex',flexDirection:'column' as const,gap:6,alignItems:'flex-end',flexShrink:0}}>
-                  <button onClick={()=>alternarProduto(g.sku,geren)} title="Clique para você mesmo cuidar" style={{display:'flex',alignItems:'center',gap:6,background:tint(t.gold,10),border:`1.5px solid ${tint(t.gold,50)}`,borderRadius:99,padding:'4px 10px',cursor:'pointer',fontFamily:'inherit'}}><span style={{width:7,height:7,borderRadius:99,background:t.gold}}/><span style={{fontSize:11,fontWeight:700,color:t.gold}}>NEO gerencia</span></button>
+                  <button onClick={()=>alternarProduto(g.sku,geren)} title="Clique para você mesmo cuidar" style={{display:'flex',alignItems:'center',gap:6,background:tint(t.gold,10),border:`1.5px solid ${tint(t.gold,50)}`,borderRadius:99,padding:'4px 10px',cursor:'pointer',fontFamily:'inherit'}}><span style={{width:7,height:7,borderRadius:99,background:t.gold}}/><span style={{fontSize:11,fontWeight:700,color:t.gold}}>NEO gerencia</span></button>{avisoGer(g.sku)}
                   {!jaPausado && (pausando[g.sku]==='ok'?<span style={{fontSize:11,color:t.grn,fontWeight:700}}>✓ pausado</span>
                     :<button onClick={()=>pausarProduto(g.sku,'PAUSED')} disabled={pausando[g.sku]==='indo'} style={{fontSize:11,fontWeight:700,color:t.t2,background:'none',border:`1px solid ${t.line}`,borderRadius:8,padding:'4px 10px',cursor:'pointer',fontFamily:'inherit'}}>{pausando[g.sku]==='indo'?'pausando…':pausando[g.sku]==='erro'?'tentar de novo':'pausar agora'}</button>)}
                 </div>
@@ -3661,7 +3701,7 @@ function PilotoNeo({hide,isAdmin,margem,fotos}:{hide:boolean;isAdmin?:boolean;ma
                 style={{display:'flex',alignItems:'center',gap:6,flexShrink:0,background:geren?tint(t.gold,12):'transparent',border:`1.5px solid ${geren?t.gold:t.line}`,borderRadius:99,padding:'5px 11px',cursor:'pointer',fontFamily:'inherit'}}>
                 <span style={{width:7,height:7,borderRadius:99,background:geren?t.gold:t.t3}}/>
                 <span style={{fontSize:11,fontWeight:700,color:geren?t.gold:t.t3}}>{geren?'NEO gerencia':'Eu cuido'}</span>
-              </button>
+              </button>{avisoGer(g.sku)}
             </div>
             <div style={{display:'flex',alignItems:'stretch',gap:12,marginBottom:12,flexWrap:'wrap' as const}}>
               <div style={{display:'flex',flexDirection:'column' as const,justifyContent:'center',padding:'8px 16px 8px 0',borderRight:`1px solid ${t.line}`,minWidth:96}}>
@@ -3766,10 +3806,25 @@ function EstrategiasAds({isAdmin}:{isAdmin?:boolean}){
   const [sel,setSel]=useState<Set<string>>(new Set())    // SKUs selecionados no picker
   const [buscaProd,setBuscaProd]=useState('')
   const [salvandoProd,setSalvandoProd]=useState(false)
-  function carregar(){ fetch('/api/ads/estrategias',{cache:'no-store'}).then(r=>r.json()).then(x=>setLista(x?.estrategias||[])).catch(()=>setLista([])) }
+  // 23/12: erro ≠ vazio. Sem ler o grupo atual não dá para salvar (o servidor troca o grupo inteiro).
+  const [listaErro,setListaErro]=useState(false)
+  const [catEstado,setCatEstado]=useState<'lendo'|'ok'|'erro'>('lendo')
+  const [grupoEstado,setGrupoEstado]=useState<'lendo'|'ok'|'erro'>('lendo')
+  const [erroProd,setErroProd]=useState('')
+  function carregar(){
+    setListaErro(false)
+    fetch('/api/ads/estrategias',{cache:'no-store'}).then(async r=>{ const x=await r.json(); if(!r.ok||!Array.isArray(x?.estrategias)) throw new Error('estrategias'); setLista(x.estrategias) })
+      .catch(()=>setListaErro(true))
+  }
   useEffect(()=>{ carregar() },[])
   // Catálogo da loja (com IMAGEM) — base do "montar o grupo de produtos" do m19.
-  useEffect(()=>{ fetch('/api/amazon/inventory',{cache:'no-store'}).then(r=>r.json()).then(x=>setCatalogo((x?.inventario||[]).map((it:any)=>({sku:it.sku,name:it.name||it.sku,image:it.image,asin:it.asin||'',fulfillable:Number(it.fulfillable)||0})))).catch(()=>{}) },[])
+  function lerCatalogo(){
+    setCatEstado('lendo')
+    fetch('/api/amazon/inventory',{cache:'no-store'}).then(async r=>{ const x=await r.json(); if(!r.ok||!Array.isArray(x?.inventario)) throw new Error('inventario')
+      setCatalogo(x.inventario.map((it:any)=>({sku:it.sku,name:it.name||it.sku,image:it.image,asin:it.asin||'',fulfillable:Number(it.fulfillable)||0}))); setCatEstado('ok') })
+      .catch(()=>setCatEstado('erro'))
+  }
+  useEffect(()=>{ lerCatalogo() },[])
   // Saúde real por produto (do copiloto) — pra cada grupo mostrar ACoS/gasto/estado.
   const [prodMap,setProdMap]=useState<Record<string,any>>({})
   useEffect(()=>{ fetch('/api/ads/copiloto',{cache:'no-store'}).then(r=>r.json()).then(x=>{const m:Record<string,any>={};for(const p of (x?.produtos||[]))m[p.sku]=p;setProdMap(m)}).catch(()=>{}) },[])
@@ -3782,27 +3837,41 @@ function EstrategiasAds({isAdmin}:{isAdmin?:boolean}){
   const corAcosLocal=(a:number|null)=>a==null?t.t3:a<10?t.grn:a<20?t.gold:a<30?t.red:(t.dark?'#ff5470':'#c81e3a')
   async function abrirPicker(id:number){
     if(picker===id){ setPicker(null); pickerRef.current=null; return }
-    setPicker(id); pickerRef.current=id; setBuscaProd(''); setSel(new Set())
-    try{ const e=await fetch(`/api/ads/estrategias/${id}`,{cache:'no-store'}).then(r=>r.json())
+    setPicker(id); pickerRef.current=id; setBuscaProd('')
+    await lerGrupo(id)
+  }
+  async function lerGrupo(id:number){
+    setSel(new Set()); setErroProd(''); setGrupoEstado('lendo')
+    try{
+      const r=await fetch(`/api/ads/estrategias/${id}`,{cache:'no-store'}); const e=await r.json()
+      if(!r.ok||!Array.isArray(e?.skus)) throw new Error('grupo')
       // Só aplica se o picker ainda for ESTE grupo (troca rápida A→B não sobrescreve o de B com os SKUs de A).
-      if(pickerRef.current===id) setSel(new Set(e?.skus||[])) }catch{}
+      if(pickerRef.current===id){ setSel(new Set(e.skus)); setGrupoEstado('ok') }
+    }catch{ if(pickerRef.current===id) setGrupoEstado('erro') }
   }
   function toggleSku(sku:string){ setSel(s=>{const n=new Set(s); n.has(sku)?n.delete(sku):n.add(sku); return n}) }
+  const podeSalvarGrupo=grupoEstado==='ok'&&catEstado==='ok'&&!salvandoProd
   async function salvarProdutos(id:number){
-    setSalvandoProd(true)
+    if(!podeSalvarGrupo) return
+    setSalvandoProd(true); setErroProd('')
     try{
       const produtos=[...sel].map(sku=>{const c=catalogo.find(x=>x.sku===sku); return {sku,asin:c?.asin}})
-      await fetch(`/api/ads/estrategias/${id}/produtos`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({produtos})})
-      setPicker(null); carregar()
-    }catch{} finally{ setSalvandoProd(false) }
+      const r=await fetch(`/api/ads/estrategias/${id}/produtos`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({produtos})})
+      const j=await r.json()
+      if(!r.ok||j?.ok!==true) throw new Error('produtos')
+      setPicker(null); pickerRef.current=null; carregar()
+    }catch{ setErroProd('Não consegui salvar o grupo. Tente de novo.') } finally{ setSalvandoProd(false) }
   }
   const imgDe=(sku:string)=>catalogo.find(x=>x.sku===sku)?.image
   const tint=(hex:string,a:number)=>{const h=hex.replace('#','');const n=parseInt(h.length===3?h.split('').map(c=>c+c).join(''):h,16);return `rgba(${(n>>16)&255},${(n>>8)&255},${n&255},${a/100})`}
+  const formRef=useRef<HTMLDivElement>(null)
   function fecharForm(){ setCriando(false); setEditId(null); setNome(''); setValor(''); setAlg('acos'); setErro('') }
   function abrirEdicao(e:any){
     setEditId(e.id); setNome(e.nome); setAlg(e.algoritmo)
     const v=e.param?.acosAlvoPct ?? e.param?.orcamentoMensalReais ?? e.param?.lanceFixo ?? ''
     setValor(String(v).replace('.',',')); setCriando(true); setErro('')
+    // o formulário abre no topo da lista: leva a tela até ele (com a lista rolada, o lápis parecia não fazer nada)
+    setTimeout(()=>formRef.current?.scrollIntoView({behavior:'smooth',block:'center'}),60)
   }
   async function salvar(){
     setErro('')
@@ -3821,7 +3890,8 @@ function EstrategiasAds({isAdmin}:{isAdmin?:boolean}){
   }
   async function excluir(id:number){
     if(!confirm('Excluir esta estratégia? (não mexe nas campanhas da Amazon)')) return
-    await fetch(`/api/ads/estrategias/${id}`,{method:'DELETE'}).catch(()=>{})
+    const ok=await fetch(`/api/ads/estrategias/${id}`,{method:'DELETE'}).then(async r=>r.ok&&(await r.json())?.ok===true).catch(()=>false)
+    if(!ok) alert('Não consegui excluir a estratégia. Tente de novo.')
     carregar()
   }
   const card:React.CSSProperties={background:t.card,border:`1px solid ${t.line}`,borderRadius:16,padding:'18px 20px'}
@@ -3846,7 +3916,7 @@ function EstrategiasAds({isAdmin}:{isAdmin?:boolean}){
       {!criando && <button onClick={()=>setCriando(true)} style={{display:'flex',alignItems:'center',gap:8,fontSize:13,fontWeight:700,color:t.dark?'#1c1606':'#3a2a05',background:t.gold,border:'none',borderRadius:11,padding:'10px 16px',cursor:'pointer',fontFamily:'inherit',marginBottom:14}}>
         <i className="ti ti-plus" style={{fontSize:16}} aria-hidden="true"/>Criar estratégia
       </button>}
-      {criando && <div style={{...card,marginBottom:14}}>
+      {criando && <div ref={formRef} style={{...card,marginBottom:14}}>
         <div style={{fontSize:13.5,fontWeight:700,color:t.t1,marginBottom:11}}>{editId!=null?'Editar estratégia':'Nova estratégia'}</div>
         <input value={nome} onChange={e=>setNome(e.target.value)} placeholder="Nome (ex: Meus campeões, Lançamentos…)"
           style={{width:'100%',boxSizing:'border-box' as const,fontSize:13,padding:'10px 12px',borderRadius:10,border:`1px solid ${t.line}`,background:t.dark?'rgba(255,255,255,0.03)':'#fff',color:t.t1,marginBottom:12,fontFamily:'inherit'}}/>
@@ -3863,14 +3933,15 @@ function EstrategiasAds({isAdmin}:{isAdmin?:boolean}){
         <div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap' as const}}>
           <input value={valor} onChange={e=>setValor(e.target.value)} placeholder={algSel.ph} inputMode="decimal"
             style={{width:130,fontSize:14,fontWeight:700,padding:'10px 12px',borderRadius:10,border:`1px solid ${t.line}`,background:t.dark?'rgba(255,255,255,0.03)':'#fff',color:t.t1,fontFamily:'inherit'}}/>
-          <button onClick={salvar} disabled={salvando} style={{fontSize:13,fontWeight:700,color:t.dark?'#1c1606':'#3a2a05',background:t.gold,border:'none',borderRadius:10,padding:'10px 18px',cursor:salvando?'default':'pointer',opacity:salvando?0.6:1,fontFamily:'inherit'}}>{salvando?'salvando…':'Criar'}</button>
+          <button onClick={salvar} disabled={salvando} style={{fontSize:13,fontWeight:700,color:t.dark?'#1c1606':'#3a2a05',background:t.gold,border:'none',borderRadius:10,padding:'10px 18px',cursor:salvando?'default':'pointer',opacity:salvando?0.6:1,fontFamily:'inherit'}}>{salvando?'salvando…':editId!=null?'Salvar':'Criar'}</button>
           <button onClick={fecharForm} style={{fontSize:12.5,color:t.t3,background:'none',border:'none',cursor:'pointer',fontFamily:'inherit'}}>cancelar</button>
         </div>
         {erro && <div style={{fontSize:12,color:t.red,marginTop:9}}>{erro}</div>}
       </div>}
 
       {/* Lista */}
-      {lista===null && <div style={{color:t.t3,fontSize:12.5,padding:'8px 2px'}}>Carregando estratégias…</div>}
+      {listaErro && <AvisoErro onAcao={carregar}>Não consegui carregar suas estratégias agora. Nada foi apagado.</AvisoErro>}
+      {lista===null && !listaErro && <div style={{color:t.t3,fontSize:12.5,padding:'8px 2px'}}>Carregando estratégias…</div>}
       {lista!==null && lista.length===0 && !criando && <div style={{color:t.t3,fontSize:12.5,padding:'8px 2px'}}>Nenhuma estratégia ainda. Crie a primeira acima.</div>}
       {lista!==null && lista.map((e:any)=>{
         const skus:string[]=e.skus||[]
@@ -3938,13 +4009,17 @@ function EstrategiasAds({isAdmin}:{isAdmin?:boolean}){
             <div style={{display:'flex',alignItems:'center',gap:10,marginBottom:10,flexWrap:'wrap' as const}}>
               <input value={buscaProd} onChange={ev=>setBuscaProd(ev.target.value)} placeholder="Buscar produto…"
                 style={{flex:1,minWidth:160,fontSize:12.5,padding:'8px 11px',borderRadius:9,border:`1px solid ${t.line}`,background:t.dark?'rgba(255,255,255,0.03)':'#fff',color:t.t1,fontFamily:'inherit'}}/>
-              <span style={{fontSize:11.5,color:t.t3}}>{sel.size} selecionado{sel.size===1?'':'s'}</span>
-              <button onClick={()=>salvarProdutos(e.id)} disabled={salvandoProd} style={{fontSize:12,fontWeight:700,color:t.dark?'#1c1606':'#3a2a05',background:t.gold,border:'none',borderRadius:9,padding:'8px 15px',cursor:salvandoProd?'default':'pointer',opacity:salvandoProd?0.6:1,fontFamily:'inherit'}}>{salvandoProd?'salvando…':'Salvar grupo'}</button>
+              <span style={{fontSize:11.5,color:t.t3}}>{grupoEstado==='ok'?`${sel.size} selecionado${sel.size===1?'':'s'}`:grupoEstado==='lendo'?'lendo o grupo…':'—'}</span>
+              <button onClick={()=>salvarProdutos(e.id)} disabled={!podeSalvarGrupo} style={{fontSize:12,fontWeight:700,color:t.dark?'#1c1606':'#3a2a05',background:t.gold,border:'none',borderRadius:9,padding:'8px 15px',cursor:podeSalvarGrupo?'pointer':'default',opacity:podeSalvarGrupo?1:0.6,fontFamily:'inherit'}}>{salvandoProd?'salvando…':'Salvar grupo'}</button>
             </div>
-            {catalogo.length===0 && <div style={{fontSize:12,color:t.t3,padding:'6px 0'}}>Carregando seus produtos…</div>}
+            {erroProd && <div role="alert" style={{fontSize:12,color:t.red,padding:'0 0 8px'}}>{erroProd}</div>}
+            {grupoEstado==='erro' && <AvisoErro onAcao={()=>void lerGrupo(e.id)}>Não consegui ler os produtos deste grupo. Para não apagar nada, salvar fica travado até carregar.</AvisoErro>}
+            {catEstado==='erro' && <AvisoErro onAcao={lerCatalogo}>Não consegui carregar os produtos da sua loja agora.</AvisoErro>}
+            {catEstado==='lendo' && <div style={{fontSize:12,color:t.t3,padding:'6px 0'}}>Carregando seus produtos…</div>}
+            {catEstado==='ok' && catalogo.length===0 && <div style={{fontSize:12,color:t.t3,padding:'6px 0'}}>Nenhum produto no estoque FBA.</div>}
             <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(150px,1fr))',gap:8,maxHeight:320,overflowY:'auto' as const}}>
               {cat.map((c:any)=>{const on=sel.has(c.sku);return(
-                <button key={c.sku} onClick={()=>toggleSku(c.sku)} style={{display:'flex',alignItems:'center',gap:9,textAlign:'left' as const,padding:'8px 10px',borderRadius:10,cursor:'pointer',fontFamily:'inherit',background:on?tint(t.gold,10):(t.dark?'rgba(255,255,255,0.02)':'#FCFCFD'),border:`1.5px solid ${on?t.gold:t.line}`}}>
+                <button key={c.sku} disabled={grupoEstado!=='ok'} onClick={()=>toggleSku(c.sku)} style={{display:'flex',alignItems:'center',gap:9,textAlign:'left' as const,padding:'8px 10px',borderRadius:10,cursor:'pointer',fontFamily:'inherit',background:on?tint(t.gold,10):(t.dark?'rgba(255,255,255,0.02)':'#FCFCFD'),border:`1.5px solid ${on?t.gold:t.line}`}}>
                   <div style={{width:36,height:36,borderRadius:7,overflow:'hidden',flexShrink:0,background:t.dark?'rgba(255,255,255,0.05)':'#f3f3f7',display:'flex',alignItems:'center',justifyContent:'center'}}>
                     {c.image?<img src={c.image} alt="" style={{width:'100%',height:'100%',objectFit:'cover' as const}}/>:<i className="ti ti-package" style={{fontSize:15,color:t.t3}} aria-hidden="true"/>}
                   </div>
@@ -4370,9 +4445,9 @@ function Analitico({realDre,hide,connected,mockM,costs={},imposto=0,adsReal}:{re
     </>)
   }
   void mockM
-  return <ConnectEmpty/>   // não conectado → vazio (sem mock)
+  return connected===false ? <ConnectEmpty/> : <LoadingBox/>   // não conectado → vazio (sem mock)
 }
-function Gerenciamento({realDre,inv,costs,extras,onCost,onExtra,mockM,hide,connected,imposto=0,onImposto,isAdmin}:{realDre?:any;inv?:any;costs:Record<string,number>;extras:Record<string,number>;onCost:(sku:string,v:number)=>void;onExtra:(sku:string,v:number)=>void;mockM:ProductMetrics[];hide:boolean;connected?:boolean|null;imposto?:number;onImposto?:(v:number)=>void;isAdmin?:boolean}){
+function Gerenciamento({realDre,inv,costs,extras,onCost,onExtra,mockM,hide,connected,imposto=0,onImposto,isAdmin,custosProntos,impostoPronto,situacao}:{custosProntos:boolean;impostoPronto:boolean;situacao:string;realDre?:any;inv?:any;costs:Record<string,number>;extras:Record<string,number>;onCost:(sku:string,v:number)=>void;onExtra:(sku:string,v:number)=>void;mockM:ProductMetrics[];hide:boolean;connected?:boolean|null;imposto?:number;onImposto?:(v:number)=>void;isAdmin?:boolean}){
   const t=useT()
   void mockM
   if(connected===false) return <ConnectEmpty texto="Conecte sua conta Amazon para informar o custo dos seus produtos."/>
@@ -4398,7 +4473,7 @@ function Gerenciamento({realDre,inv,costs,extras,onCost,onExtra,mockM,hide,conne
   const prods=[...porSku.values()].sort((a,b)=> (b.units-a.units) || (b.receita-a.receita) || (b.emEstoque-a.emEstoque))
   if(!prods.length) return <div style={{background:t.card,border:`1px solid ${t.line}`,borderRadius:14,padding:'22px',textAlign:'center' as const,color:t.t3,fontSize:12.5,fontFamily:FG}}>Nenhum produto vendido no período nem em estoque FBA.</div>
   const cmvTotal=prods.reduce((sum,p)=>sum+p.units*((costs[p.sku]||0)+(extras[p.sku]||0)),0)
-  const semCustoQtd=prods.filter(p=>((p.units||0)>0||(p.emEstoque||0)>0) && !((costs[p.sku]||0)>0)).length
+  const semCustoQtd=!custosProntos?0:prods.filter(p=>((p.units||0)>0||(p.emEstoque||0)>0) && !((costs[p.sku]||0)>0)).length
   const inp:React.CSSProperties={width:84,background:t.dark?'rgba(255,255,255,0.05)':'#FFFFFF',border:`1px solid ${t.line2}`,borderRadius:7,color:t.t1,fontSize:12.5,fontWeight:600,padding:'6px 8px',fontFamily:'inherit',outline:'none',textAlign:'right'}
   return(<>
     <Hint>Informe o custo unitário de cada produto — <b>os que você vendeu e os que estão em estoque</b>. É o que falta pro Oráculo calcular o seu <b>lucro real</b>: a Amazon não sabe quanto você paga. Em <b>Custos extras</b> vai o que você gasta por unidade além do produto (prep center, etiqueta, embalagem, frete de entrada). Os que ainda faltam estão marcados em <b style={{color:t.gold}}>dourado</b>.{semCustoQtd>0 && <> Faltam <b style={{color:t.gold}}>{semCustoQtd}</b>.</>}</Hint>
@@ -4408,7 +4483,7 @@ function Gerenciamento({realDre,inv,costs,extras,onCost,onExtra,mockM,hide,conne
         <div style={{fontSize:12.5,fontWeight:600,color:t.t1}}>Alíquota de imposto (%)</div>
         <div style={{fontSize:10.5,color:t.t3,marginTop:2}}>Ex.: alíquota do Simples/DAS sobre a receita. Entra como dedução no lucro e na margem de todas as abas. Deixe 0 se não quiser considerar.</div>
       </div>
-      <input type="number" min={0} max={100} step={0.1} value={imposto||''} placeholder="0" onChange={e=>onImposto?.(Math.max(0,Math.min(100,parseFloat(e.target.value)||0)))} style={{...inp,width:96}}/>
+      <input type="number" min={0} max={100} step={0.1} value={imposto||''} disabled={!impostoPronto} placeholder={impostoPronto?'0':'…'} onChange={e=>onImposto?.(Math.max(0,Math.min(100,parseFloat(e.target.value)||0)))} style={{...inp,width:96}}/>
     </div>
     <Table head={[{label:'Produto',w:'34%'},{label:'Un. vendidas',right:true},{label:'Em estoque',right:true},{label:'Receita',right:true},{label:'Custo unit.',right:true},{label:'Custos extras',right:true},{label:'CMV',right:true}]}>
       {prods.map((p)=>{
@@ -4418,7 +4493,7 @@ function Gerenciamento({realDre,inv,costs,extras,onCost,onExtra,mockM,hide,conne
         // Destaca quem PRECISA de custo: vendeu OU tem estoque parado. Antes só
         // olhava venda — e produto em estoque sem custo é justamente o que
         // desanda o "Capital em estoque".
-        const falta=((p.units||0)>0||(p.emEstoque||0)>0) && cost<=0
+        const falta=custosProntos && ((p.units||0)>0||(p.emEstoque||0)>0) && cost<=0
         return(
           <tr key={p.sku} style={falta?{background:t.dark?'rgba(240,180,41,0.055)':'#FFFDF5'}:undefined}>
             <td style={{padding:'9px 8px',borderTop:`1px solid ${t.line}`}}>
@@ -4433,9 +4508,9 @@ function Gerenciamento({realDre,inv,costs,extras,onCost,onExtra,mockM,hide,conne
             <NumTd>{p.units||'—'}</NumTd>
             <NumTd>{p.emEstoque||'—'}</NumTd>
             <NumTd hide={hide}>{p.receita>0?brl2(p.receita):'—'}</NumTd>
-            <PillTd><input type="number" min={0} step={0.5} value={cost||''} placeholder={falta?'informe':'0,00'} onChange={e=>onCost(p.sku,parseFloat(e.target.value)||0)}
+            <PillTd><input type="number" min={0} step={0.5} value={cost||''} disabled={!custosProntos} placeholder={!custosProntos?'…':falta?'informe':'0,00'} onChange={e=>onCost(p.sku,parseFloat(e.target.value)||0)}
               style={falta?{...inp,border:`1px solid ${t.gold}`,boxShadow:`0 0 0 3px ${t.dark?'rgba(240,180,41,0.10)':'rgba(240,180,41,0.14)'}`}:inp}/></PillTd>
-            <PillTd><input type="number" min={0} step={0.5} value={extra||''} placeholder="0,00" onChange={e=>onExtra(p.sku,parseFloat(e.target.value)||0)} style={inp}/></PillTd>
+            <PillTd><input type="number" min={0} step={0.5} value={extra||''} disabled={!custosProntos} placeholder={custosProntos?'0,00':'…'} onChange={e=>onExtra(p.sku,parseFloat(e.target.value)||0)} style={inp}/></PillTd>
             <NumTd color={t.gold} hide={hide}>{cmv>0?brl2(cmv):'—'}</NumTd>
           </tr>
         )
@@ -4443,9 +4518,9 @@ function Gerenciamento({realDre,inv,costs,extras,onCost,onExtra,mockM,hide,conne
     </Table>
     <div style={{display:'flex',justifyContent:'flex-end',alignItems:'baseline',gap:8,marginTop:12,fontSize:13}}>
       <span style={{color:t.t2,fontWeight:500}}>Custo total do período (produto + extras)</span>
-      <span style={{color:t.gold,fontWeight:700,fontFamily:FG,filter:hide?'blur(6px)':'none'}}>{brl2(cmvTotal)}</span>
+      <span style={{color:t.gold,fontWeight:700,fontFamily:FG,filter:hide?'blur(6px)':'none'}}>{custosProntos?brl2(cmvTotal):'—'}</span>
     </div>
-    <div style={{fontSize:11,color:t.t3,marginTop:8}}>Salvo automaticamente · <b>Custo unit. + Custos extras</b> entram juntos no lucro, margem, ROI, MPA, Curva ABC e no capital em estoque · volte ao Resumo pra ver os números reais.</div>
+    <div style={{fontSize:11,color:t.t3,marginTop:8}}>{situacao} · <b>Custo unit. + Custos extras</b> entram juntos no lucro, margem, ROI, MPA, Curva ABC e no capital em estoque · volte ao Resumo pra ver os números reais.</div>
     {isAdmin && <ArmazenagemAdmin fonte={realDre?.armazenagemFonte}/>}
   </>)
 }
@@ -4540,7 +4615,7 @@ function Fulfillment({inv,realDre,connected,mockM,costs={},hide}:{inv?:any;realD
     </>)
   }
   void mockM
-  return <ConnectEmpty/>   // não conectado → vazio (sem mock)
+  return connected===false ? <ConnectEmpty/> : <LoadingBox/>   // não conectado → vazio (sem mock)
 }
 function toCSV(headers:string[],rows:(string|number)[][]):string{
   const esc=(v:any)=>{const s0=String(v??'');const s=typeof v==='string'&&/^[=+@\t\r]|^-[^\d.,\s]/.test(s0)?"'"+s0:s0;return /[",;\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s}
@@ -5401,7 +5476,7 @@ function Conciliacao({connected,range,hide}:{connected?:boolean|null;range:{from
               {detalhe.orderId}{(detalhe.skus||[]).length?` · ${detalhe.skus.join(' · ')}`:''}
             </div>
           </div>
-          <button onClick={()=>setDetalhe(null)} style={{background:'none',border:'none',color:t.t3,cursor:'pointer',fontSize:20,lineHeight:1,padding:0,fontFamily:'inherit'}} aria-label="Fechar">×</button>
+          <button onClick={()=>setDetalhe(null)} style={{background:'none',border:'none',color:t.t3,cursor:'pointer',fontSize:22,lineHeight:1,width:40,height:40,margin:'-8px -8px 0 0',flexShrink:0,fontFamily:'inherit'}} aria-label="Fechar">×</button>
         </div>
 
         {/* ⭐ O VEREDITO EM UMA FRASE, antes dos números. É o que o seller quer
@@ -5959,6 +6034,9 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
   const [hide,setHide]=useState(false)
   const [themeKey,setThemeKey]=useState('dark')
   const [amazonConnected,setAmazonConnected]=useState<boolean|null>(null)
+  const [amazonErro,setAmazonErro]=useState(false)
+  const [adsErro,setAdsErro]=useState(false)
+  const [vezConexao,setVezConexao]=useState(0)
   const [realDre,setRealDre]=useState<any>(null)
   const [dreErro,setDreErro]=useState(false)   // 30/09: falha no cálculo → aviso, nunca barra girando pra sempre
   const [period,setPeriod]=useState(soAds?'30d':'hoje')   // Ads abre em 30 dias (anúncio precisa de janela; "Hoje" mostraria vazio)
@@ -6005,9 +6083,11 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
   }
   useEffect(()=>{
     let alive=true
-    fetch('/api/amazon/status').then(r=>r.json()).then(d=>{ if(alive) setAmazonConnected(!!d.connected) }).catch(()=>{ if(alive) setAmazonConnected(false) })
+    // 23/12: três estados. Erro deixa `null` + aviso com "Tentar de novo"; só a resposta do servidor diz "não conectado".
+    setAmazonErro(false)
+    lerConexao('/api/amazon/status').then(v=>{ if(!alive) return; if(v===null) setAmazonErro(true); else setAmazonConnected(v) })
     return ()=>{ alive=false }
-  },[])
+  },[vezConexao])
   useEffect(()=>{
     if(!amazonConnected) return
     let alive=true, tries=0
@@ -6021,11 +6101,13 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
         setRealDre(f)
         // 29/09: número guardado ainda VELHO (stale) — mostra "atualizando" e busca de novo a cada 5s
         // (até ~2 min) em vez de trocar calado no próximo acesso ("o valor muda toda hora").
-        if(f.stale && staleTries++<48) setTimeout(recarregarVelho,5000)
+        agendar(f)
       }).catch(()=>{ if(alive) setDreErro(true) })
     }
-    let staleTries=0
-    const recarregarVelho=()=>{ if(!alive) return; const r=computeRange(period,customRange); fetch(`/api/amazon/finance?from=${encodeURIComponent(r.from)}&to=${encodeURIComponent(r.to)}`).then(x=>x.json()).then(n=>{ if(!alive||!n||!n.linhas) return; setRealDre(n); if(n.stale&&staleTries++<48) setTimeout(recarregarVelho,5000) }).catch(()=>{}) }
+    let staleTries=0, parciais=0
+    // 23/12: extrato ainda incompleto (extrasParciais) também busca de novo, a cada 30 s por até 4 min.
+    const agendar=(x:any)=>{ if(x.stale){ if(staleTries++<48) setTimeout(recarregarVelho,5000) } else if(x.extrasParciais&&parciais++<8) setTimeout(recarregarVelho,30000) }
+    const recarregarVelho=()=>{ if(!alive) return; const r=computeRange(period,customRange); fetch(`/api/amazon/finance?from=${encodeURIComponent(r.from)}&to=${encodeURIComponent(r.to)}`).then(x=>x.json()).then(n=>{ if(!alive||!n||!n.linhas) return; setRealDre(n); agendar(n) }).catch(()=>{}) }
     load()
     return ()=>{ alive=false }
   },[amazonConnected,range.from,range.to])
@@ -6075,9 +6157,10 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
   const [adsLoading,setAdsLoading]=useState(false)
   useEffect(()=>{
     let alive=true
-    fetch('/api/ads/status').then(r=>r.json()).then(d=>{ if(alive) setAdsConnected(!!d.connected) }).catch(()=>{ if(alive) setAdsConnected(false) })
+    setAdsErro(false)
+    lerConexao('/api/ads/status').then(v=>{ if(!alive) return; if(v===null) setAdsErro(true); else setAdsConnected(v) })
     return ()=>{ alive=false }
-  },[])
+  },[vezConexao])
   useEffect(()=>{
     if(!adsConnected) return
     let alive=true, tries=0
@@ -6104,47 +6187,39 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
   },[adsConnected,period,range.from,range.to])
   const adsSpend = adsData?.ready ? Number(adsData.spend)||0 : null
   // Custo (CMV) por SKU — informado pelo seller, salvo no metadata do usuário
-  const [costs,setCosts]=useState<Record<string,number>>({})
-  const saveTimer=useRef<ReturnType<typeof setTimeout>|null>(null)
-  useEffect(()=>{ fetch('/api/user/metadata?key=gestao_cmv').then(r=>r.json()).then(d=>{ if(d&&d.value&&typeof d.value==='object') setCosts(d.value) }).catch(()=>{}) },[])
-  const setCost=(sku:string,val:number)=>{
-    setCosts(prev=>{
-      const next={...prev,[sku]:val}
-      if(saveTimer.current) clearTimeout(saveTimer.current)
-      saveTimer.current=setTimeout(()=>{ fetch('/api/user/metadata',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:'gestao_cmv',value:next})}).catch(()=>{}) },1200)
-      return next
-    })
-  }
+  // 23/12: custos, extras, lançamentos e imposto passam por lib/usePreferencia.ts — grava item por item (o servidor
+  // mescla), trava a edição se a leitura falhou e só diz "salvo" com confirmação.
+  const custosS=useMapaSalvo('gestao_cmv')
   // CUSTOS EXTRAS por unidade — prep center, etiquetagem, embalagem, frete de
   // entrada. Fica separado do CMV na tela (o seller precisa enxergar quanto do
   // custo é o produto e quanto é a operação), mas soma junto em TODO cálculo:
   // é custo por unidade vendida igual ao CMV.
-  const [extras,setExtras]=useState<Record<string,number>>({})
-  const extraTimer=useRef<ReturnType<typeof setTimeout>|null>(null)
-  useEffect(()=>{ fetch('/api/user/metadata?key=gestao_extras').then(r=>r.json()).then(d=>{ if(d&&d.value&&typeof d.value==='object') setExtras(d.value) }).catch(()=>{}) },[])
-  const setExtra=(sku:string,val:number)=>{
-    setExtras(prev=>{
-      const next={...prev,[sku]:val}
-      if(extraTimer.current) clearTimeout(extraTimer.current)
-      extraTimer.current=setTimeout(()=>{ fetch('/api/user/metadata',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:'gestao_extras',value:next})}).catch(()=>{}) },1200)
-      return next
-    })
-  }
+  const extrasS=useMapaSalvo('gestao_extras')
   // ── LANÇAMENTOS AVULSOS POR PEDIDO (crédito extra / custo eventual) ──────────
   // ⚠️ Guardados FORA do custo unitário de propósito: são daquele pedido, não do
   // SKU. Se virassem CMV, valeriam pras próximas vendas todas e distorceriam a
   // margem de tudo que vem depois. Entram na conta como linha própria.
-  const [ajustes,setAjustes]=useState<AjustePedido[]>([])
-  useEffect(()=>{ fetch('/api/user/metadata?key=gestao_ajustes').then(r=>r.json()).then(d=>{ if(Array.isArray(d?.value)) setAjustes(d.value) }).catch(()=>{}) },[])
-  const salvarAjustes=(lista:AjustePedido[])=>{
-    setAjustes(lista)
-    fetch('/api/user/metadata',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:'gestao_ajustes',value:lista})}).catch(()=>{})
-  }
+  const ajustesS=useListaSalva<AjustePedido>('gestao_ajustes',{campoId:'id'})
+  // Alíquota de imposto (%) — informada pelo seller (default 0 → não deduz nada).
+  const impostoS=useValorSalvo<number>('gestao_imposto',0,v=>{ const n=Number(v); return isFinite(n)&&n>0?n:undefined })
+  const salvosDaConta=[custosS,extrasS,ajustesS,impostoS]
+  // Lucro só com TUDO lido: faltando uma parte, os custos vão vazios e a tela mostra "—" (nunca meia conta).
+  const custosProntos=salvosDaConta.every(x=>x.pronto)
+  const costs=useMemo(()=>custosProntos?custosS.valor:{},[custosProntos,custosS.valor])
+  const extras=useMemo(()=>custosProntos?extrasS.valor:{},[custosProntos,extrasS.valor])
+  const ajustes=useMemo(()=>custosProntos?ajustesS.valor:[],[custosProntos,ajustesS.valor])
+  const imposto=custosProntos?impostoS.valor:0
   const addAjuste=(a:Omit<AjustePedido,'id'>)=>{
     // id sem depender de lib: pedido+sku+timestamp já é único o bastante aqui.
-    salvarAjustes([...ajustes,{...a,id:`${a.orderId}-${a.sku}-${Date.now()}`}])
+    if(!ajustesS.adicionar({...a,id:`${a.orderId}-${a.sku}-${Date.now()}`})) alert('Seus lançamentos ainda não carregaram, então não dá para salvar agora. Nada foi apagado.')
   }
-  const removeAjuste=(id:string)=>salvarAjustes(ajustes.filter(a=>a.id!==id))
+  const removeAjuste=(id:string)=>{ if(!ajustesS.remover(id)) alert('Seus lançamentos ainda não carregaram, então não dá para salvar agora. Nada foi apagado.') }
+  const situacaoCustos=(()=>{
+    const xs=[custosS,extrasS,impostoS]
+    if(xs.some(x=>x.erroSalvar)) return 'Não salvou'
+    if(xs.some(x=>x.salvando)) return 'Salvando…'
+    return xs.some(x=>x.salvou)?'Salvo':'Salva sozinho quando você digita'
+  })()
 
   // ⚠️ FONTE ÚNICA do custo unitário pro resto do painel. Todas as abas recebem
   // ESTE mapa no lugar do `costs` cru — assim custo extra entra em lucro,
@@ -6158,15 +6233,6 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
     }
     return out
   },[costs,extras])
-  // Alíquota de imposto (%) — informada pelo seller (default 0 → não deduz nada).
-  const [imposto,setImposto]=useState<number>(0)
-  const impTimer=useRef<ReturnType<typeof setTimeout>|null>(null)
-  useEffect(()=>{ fetch('/api/user/metadata?key=gestao_imposto').then(r=>r.json()).then(d=>{ const v=Number(d?.value); if(isFinite(v)&&v>0) setImposto(v) }).catch(()=>{}) },[])
-  const saveImposto=(val:number)=>{
-    setImposto(val)
-    if(impTimer.current) clearTimeout(impTimer.current)
-    impTimer.current=setTimeout(()=>{ fetch('/api/user/metadata',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:'gestao_imposto',value:val})}).catch(()=>{}) },1200)
-  }
   // Produto selecionado para o modal de detalhamento (lupinha).
   const [detail,setDetail]=useState<{sku:string;name:string;image?:string;asin?:string}|null>(null)
   // ⚠️ Somado PRODUTO A PRODUTO com a mesma conta do modal. Antes era
@@ -6200,7 +6266,7 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
   // Produtos que VENDERAM no período mas estão sem custo informado — sem isso o
   // Oráculo não tem como calcular lucro/margem/ROI/MPA (mostra "—").
   const prodsComVenda = (realDre?.produtos||[]).filter((p:any)=>(p.units||0)>0).length
-  const semCusto = (realDre?.produtos||[]).filter((p:any)=>(p.units||0)>0 && !((custoUnit[p.sku]||0)>0))
+  const semCusto = !custosProntos ? [] : (realDre?.produtos||[]).filter((p:any)=>(p.units||0)>0 && !((custoUnit[p.sku]||0)>0))
 
   /* ── SELO DE MATURIDADE + DIÁRIO ────────────────────────────────────────────
      A Gestão mistura o relógio da operação (data da compra, provisório) com o do
@@ -6213,10 +6279,10 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
   const [recon,setRecon]=useState<Reconciliacao|null>(null)
   const snapsRef=useRef<Record<string,MarcosPeriodo>|null>(null)
   const narradoRef=useRef<string>('')
-  useEffect(()=>{ fetch('/api/user/metadata?key=gestao_snapshots').then(r=>r.json())
-    .then(d=>{ snapsRef.current = normalizarMarcos(d?.value) }).catch(()=>{ snapsRef.current={} }) },[])
+  // 23/12: leitura falhou → fica null e nada é gravado por cima do histórico.
+  useEffect(()=>{ lerPreferencia('gestao_snapshots').then(r=>{ if(r.ok) snapsRef.current = normalizarMarcos(r.valor as Parameters<typeof normalizarMarcos>[0]) }) },[])
   useEffect(()=>{
-    if(!realDre || snapsRef.current===null) return
+    if(!realDre || snapsRef.current===null || !custosProntos) return
     const L=realDre.linhas||{}
     const chave=chaveDoPeriodo(realDre.period)
     // Um período só se narra uma vez por visita: sem isto, cada revalidação de 90s
@@ -6254,9 +6320,8 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
     const chaves=Object.keys(novo).sort((a,b)=>Date.parse(novo[b].ultimo.visto)-Date.parse(novo[a].ultimo.visto)).slice(0,20)
     const podado:Record<string,MarcosPeriodo>={}; for(const k of chaves) podado[k]=novo[k]
     snapsRef.current=podado
-    fetch('/api/user/metadata',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({key:'gestao_snapshots',value:podado})}).catch(()=>{})
-  },[realDre,cmv,totais,selo.nivel])
+    void salvarPreferencia('gestao_snapshots',podado)
+  },[realDre,cmv,totais,selo.nivel,custosProntos])
 
   const realAbcData = realM ? realAbc(realM) : null
   useEffect(()=>{
@@ -6272,6 +6337,10 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
   const ouro=true
   const t=ouro ? (themeKey==='light' ? THEMES.ouroClaro : THEMES.ouro) : (THEMES[themeKey]||THEMES.dark)
 
+  // Sem resposta (conexão ou DRE): o aviso com "Tentar de novo" fica no lugar do conteúdo — nada de "carregando" eterno.
+  const semResposta = ['resumo','vendas','abc','analit','gerenc','relat','fulfil'].includes(tab)
+    && ((amazonErro&&amazonConnected===null) || (dreErro&&!realDre&&tab!=='fulfil'))
+    || (tab==='ads'&&adsErro&&adsConnected===null)
   const d=useMemo(()=>getFinanceData(),[])
   const m=useMemo(()=>productMetrics(d),[d])
   const abc=useMemo(()=>abcCurve(d),[d])
@@ -6289,7 +6358,7 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
         {/* Header — visual novo (só admin) */}
         {ehOuro(t) && (
           <CabecalhoOuro grupo={soAds?'Ads · Amazon':'Gestão · Amazon'} titulo={soAds?'NEO no comando dos':'O lucro real da'} destaque={soAds?'anúncios':'sua operação'}
-            sub={<><span style={{display:'inline-flex',alignItems:'center',gap:7}}><span style={{width:7,height:7,borderRadius:'50%',background:realDre&&!realDre.stale?t.grn:t.gold,boxShadow:`0 0 10px ${realDre&&!realDre.stale?t.grn:t.gold}`}}/>{realDre?(realDre.stale?'atualizando os números…':'dados reais da Amazon'):amazonConnected?'carregando dados reais…':(soAds?'conecte sua conta para começar':'conecte sua conta para ver seus dados')}</span></>}
+            sub={<><span style={{display:'inline-flex',alignItems:'center',gap:7}}><span style={{width:7,height:7,borderRadius:'50%',background:realDre&&!realDre.stale?t.grn:t.gold,boxShadow:`0 0 10px ${realDre&&!realDre.stale?t.grn:t.gold}`}}/>{realDre?(realDre.stale?'atualizando os números…':'dados reais da Amazon'):amazonConnected===null?(amazonErro?'sem resposta da Amazon agora':'verificando sua conexão…'):amazonConnected?'carregando dados reais…':(soAds?'conecte sua conta para começar':'conecte sua conta para ver seus dados')}</span></>}
             acoes={<>
               <button onClick={()=>setHide(v=>!v)} title="Ocultar valores" style={{background:'rgba(255,255,255,.03)',border:'1px solid rgba(243,238,226,.12)',borderRadius:999,width:44,height:44,color:t.t2,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center'}}>
                 <i className={`ti ti-${hide?'eye-off':'eye'}`} style={{fontSize:19}} aria-hidden="true"/>
@@ -6301,8 +6370,8 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
           <div>
             <h2 style={{fontFamily:FG,fontSize:21,fontWeight:600,color:t.t1,letterSpacing:'-0.02em'}}>{soAds?'Ads · Amazon':'Gestão'}</h2>
             <p style={{fontSize:12,color:t.t2,marginTop:1}}>{soAds
-              ? <>O NEO no comando dos seus anúncios · <span style={{color:realDre&&!realDre.stale?t.grn:t.goldText,fontWeight:500}}>{realDre?(realDre.stale?'atualizando os números…':'dados reais da Amazon'):amazonConnected?'carregando dados reais…':'conecte sua conta para começar'}</span></>
-              : <>Visão financeira da sua operação Amazon · <span style={{color:realDre&&!realDre.stale?t.grn:t.goldText,fontWeight:500}}>{realDre?(realDre.stale?'atualizando os números…':'dados reais da Amazon'):amazonConnected?'carregando dados reais…':'conecte sua conta para ver seus dados'}</span></>}</p>
+              ? <>O NEO no comando dos seus anúncios · <span style={{color:realDre&&!realDre.stale?t.grn:t.goldText,fontWeight:500}}>{realDre?(realDre.stale?'atualizando os números…':'dados reais da Amazon'):amazonConnected===null?(amazonErro?'sem resposta da Amazon agora':'verificando sua conexão…'):amazonConnected?'carregando dados reais…':'conecte sua conta para começar'}</span></>
+              : <>Visão financeira da sua operação Amazon · <span style={{color:realDre&&!realDre.stale?t.grn:t.goldText,fontWeight:500}}>{realDre?(realDre.stale?'atualizando os números…':'dados reais da Amazon'):amazonConnected===null?(amazonErro?'sem resposta da Amazon agora':'verificando sua conexão…'):amazonConnected?'carregando dados reais…':'conecte sua conta para ver seus dados'}</span></>}</p>
           </div>
           <div style={{display:'flex',alignItems:'center',gap:8}}>
             <button onClick={()=>setHide(v=>!v)} title="Ocultar valores"
@@ -6314,6 +6383,12 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
         </div>}
 
         {/* Conexão Amazon */}
+        {amazonErro && amazonConnected===null && (
+          <AvisoErro onAcao={()=>setVezConexao(v=>v+1)}><b style={{color:t.t1}}>Não consegui falar com a Amazon agora.</b> Sua conexão não mudou. Não precisa conectar de novo.</AvisoErro>
+        )}
+        {adsErro && adsConnected===null && !amazonErro && (tab==='ads'||tab==='resumo') && (
+          <AvisoErro onAcao={()=>setVezConexao(v=>v+1)}><b style={{color:t.t1}}>Não consegui falar com o Amazon Ads agora.</b> Sua conexão não mudou. Os valores de anúncio ficam em branco até responder.</AvisoErro>
+        )}
         {amazonConnected===false && (
           <div style={{background:t.card,border:`1px solid ${t.gold}`,borderRadius:12,padding:'14px 16px',marginBottom:16,display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,flexWrap:'wrap' as const}}>
             <div style={{display:'flex',alignItems:'center',gap:11}}>
@@ -6362,6 +6437,16 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
             ⚠️ `lib/tarifaFbaAgo26.ts` FICA, com os testes: a campanha morre em
             31/01/2027 e o aviso da próxima virada nasce dele. */}
 
+        <AvisoSalvo dados={salvosDaConta} oQue="seus custos, imposto e lançamentos" consequencia="Lucro e margem ficam em branco e a edição fica travada até carregar."/>
+
+        {/* 23/12: o aviso morava num cartão que não é renderizado (RealDRECard). */}
+        {!soAds && realDre?.extrasParciais && ['resumo','vendas','abc','analit','relat'].includes(tab) && (
+          <div role="status" style={{display:'flex',gap:9,alignItems:'flex-start',background:t.dark?'rgba(255,183,3,0.06)':'#FFFBEB',border:`1px solid ${t.dark?'rgba(255,183,3,0.22)':'#FDE68A'}`,borderRadius:11,padding:'10px 13px',marginBottom:16}}>
+            <i className="ti ti-clock-exclamation" style={{fontSize:14,color:t.gold,marginTop:1}} aria-hidden="true"/>
+            <span style={{fontSize:11.5,color:t.t2,lineHeight:1.45}}><b style={{color:t.t1}}>Extrato deste período ainda incompleto.</b> Devoluções, armazenagem e taxas podem estar faltando, então o lucro pode estar maior do que o real. Estou buscando o resto.</span>
+          </div>
+        )}
+
         {/* ⚠️ Produtos vendidos SEM custo informado → Lucro/Margem/ROI/Lucro pós
             ADS/MPA aparecem como "—". Era a dúvida nº1 dos clientes ("os números
             não aparecem"): a Amazon informa o que você VENDEU, não o que PAGOU. */}
@@ -6385,7 +6470,7 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
 
         {/* 30/09: número guardado nunca passa por "o de agora" — barra de progresso em destaque e números
             apagados até o cálculo novo chegar (pedido do João). */}
-        {amazonConnected && !soAds && ['resumo','vendas','abc','analit','relat'].includes(tab) && (
+        {amazonConnected && !soAds && (['resumo','vendas','abc','analit','relat'].includes(tab) || (dreErro&&!realDre&&tab==='gerenc')) && (
           !realDre && dreErro
             ? <div role="alert" style={{display:'flex',gap:9,alignItems:'center',background:t.card,border:`1px solid ${t.line}`,borderRadius:12,padding:'12px 15px',marginBottom:14,fontSize:12.5,color:t.t2}}>
                 <i className="ti ti-cloud-off" style={{fontSize:16,color:t.t3}} aria-hidden="true"/>
@@ -6400,16 +6485,17 @@ export default function GestaoHub({promoActive=false,promoType=null,theme,isAdmi
               : null
         )}
         {/* Conteúdo */}
-        <div style={{opacity:realDre?.stale&&['resumo','vendas','abc','analit','relat'].includes(tab)?0.4:1,transition:'opacity .3s'}}>
-        {tab==='resumo' && <Resumo hide={hide} realDre={realDre} selo={selo} diario={diario} recon={recon} cmv={cmv} impostoTotal={totais.imposto} credito={totais.credito} custoEventual={totais.custoEventual} armazenagemMedida={totais.armazenagem} semCusto={totais.semCusto} receitaSemCusto={totais.receitaSemCusto} adsReal={adsData} costs={custoUnit} chart30={dre30} connected={amazonConnected} adsConnected={adsConnected} imposto={imposto} onDetail={setDetail}/>}
+        <div style={{display:semResposta?'none':undefined,opacity:realDre?.stale&&['resumo','vendas','abc','analit','relat'].includes(tab)?0.4:1,transition:'opacity .3s'}}>
+        {tab==='resumo' && <Resumo hide={hide} realDre={realDre} selo={selo} diario={diario} recon={recon} cmv={cmv} impostoTotal={totais.imposto} credito={totais.credito} custoEventual={totais.custoEventual} armazenagemMedida={totais.armazenagem} semCusto={custosProntos?totais.semCusto:0} receitaSemCusto={totais.receitaSemCusto} adsReal={adsData} costs={custoUnit} chart30={dre30} connected={amazonConnected} adsConnected={adsConnected} imposto={imposto} onDetail={setDetail}/>}
         {tab==='vendas' && <Vendas realDre={realDre} costs={costs} extras={extras} imposto={imposto} connected={amazonConnected} hide={hide} adsReal={adsData} onDetail={setDetail} ajustes={ajustes} onAddAjuste={addAjuste} onRemoverAjuste={removeAjuste}/>}
         {tab==='abc'    && <CurvaABC realDre={realDre} costs={custoUnit} adsReal={adsData} inv={inventory} connected={amazonConnected} mockD={abc} hide={hide} imposto={imposto} ajustes={ajustes} onDetail={setDetail}/>}
         {tab==='ads'    && <Ads m={m} hide={hide} adsReal={adsData} adsConnected={adsConnected} adsLoading={adsLoading} isAdmin={isAdmin} margemAds={margemRef} realDre={realDre} inv={inventory}/>}
         {tab==='analit' && <Analitico realDre={realDre} hide={hide} connected={amazonConnected} mockM={m} costs={custoUnit} imposto={imposto} adsReal={adsData}/>}
-        {tab==='gerenc' && <Gerenciamento realDre={realDre} inv={inventory} costs={costs} extras={extras} onCost={setCost} onExtra={setExtra} mockM={m} hide={hide} connected={amazonConnected} imposto={imposto} onImposto={saveImposto} isAdmin={isAdmin}/>}
+        {tab==='gerenc' && <Gerenciamento realDre={realDre} inv={inventory} costs={costs} extras={extras} onCost={custosS.definir} onExtra={extrasS.definir} custosProntos={custosProntos} impostoPronto={custosProntos} situacao={situacaoCustos} mockM={m} hide={hide} connected={amazonConnected} imposto={imposto} onImposto={impostoS.definir} isAdmin={isAdmin}/>}
         {tab==='avaliac' && <Avaliacoes t={{card:t.card,line:t.line,t1:t.t1,t2:t.t2,t3:t.t3,gold:t.gold,grn:t.grn,red:t.red,dark:!!t.dark}}/>}
         {tab==='fulfil' && <Fulfillment inv={inventory} realDre={realDre} connected={amazonConnected} mockM={m} costs={custoUnit} hide={hide}/>}
-        {tab==='relat'  && <Relatorio realDre={realDre} inv={inventory} costs={custoUnit} adsReal={adsData} cmv={costs} extras={extras} imposto={imposto}/>}
+        {tab==='relat'  && !custosProntos && !salvosDaConta.some(x=>x.erroLeitura) && <LoadingBox/>}
+        {tab==='relat'  && custosProntos && <Relatorio realDre={realDre} inv={inventory} costs={custoUnit} adsReal={adsData} cmv={costs} extras={extras} imposto={imposto}/>}
         </div>
         {tab==='repasse'&& <RepassesHub connected={amazonConnected} range={range} hide={hide}/>}
         {tab==='dre'    && <div style={{marginTop:-8}}><FinanceiroPanel promoActive={promoActive} promoType={promoType}/></div>}

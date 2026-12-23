@@ -114,7 +114,12 @@
 }
 .recebe { margin-top: 8px; font-size: 13px; color: var(--ou-t2); }
 .recebe b { color: var(--ou-t1); font-weight: 700; font-variant-numeric: tabular-nums; }
-.semMedida { margin-top: 6px; font-size: 13px; color: var(--ou-t3); }
+.heroOnde { font-size: 13px; line-height: 1.35; color: var(--ou-t2); padding-bottom: 2px; min-width: 0; }
+.aviso {
+  margin: 0; padding: 13px 16px; border-radius: 14px; border: 1px solid rgba(255, 200, 61, .22); background: rgba(255, 200, 61, .05);
+  font-size: 13.5px; line-height: 1.55; color: var(--ou-t2);
+}
+.aviso b { color: var(--ou-t1); }
 .nome {
   margin: 14px 0 0; font-size: 14px; font-weight: 500; line-height: 1.5; color: var(--ou-t1); min-height: 42px;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
@@ -220,6 +225,7 @@
   .mTitulo { font-size: 16px !important; }
   .mKpis { grid-template-columns: 1fr 1fr !important; }
   .mKpis > div { border-right: 0 !important; border-bottom: 1px solid var(--ou-linha); }
+  .mKpis > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .mDuas { grid-template-columns: 1fr !important; }
   .mTres { grid-template-columns: 1fr !important; }
 }

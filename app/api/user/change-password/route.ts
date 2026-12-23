@@ -4,12 +4,15 @@ import bcrypt from 'bcryptjs'
 import { cookies } from 'next/headers'
 import { getSession, COOKIE } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { reservarTentativa, zerarTrava } from '@/lib/travaLogin'
 
 /* POST /api/user/change-password  body: { currentPassword, newPassword } */
 export async function POST(req: NextRequest) {
   try {
     const sessionUser = await getSession()
     if (!sessionUser) return NextResponse.json({ error: 'Não autenticado' }, { status: 401 })
+    // 23/12: parceiro dentro da conta do cliente não troca a senha dele.
+    if (sessionUser.parceiro) return NextResponse.json({ error: 'Só o dono da conta pode trocar a senha.' }, { status: 403 })
     // 28/10 (varredura): a demo é usada em apresentação ao vivo (senha conhecida) — trocar a senha dela tranca a equipe.
     if (sessionUser.role === 'demo') return NextResponse.json({ error: 'A senha da conta demo é definida pelo admin.' }, { status: 403 })
 
@@ -24,9 +27,15 @@ export async function POST(req: NextRequest) {
     const user = await prisma.user.findUnique({ where: { id: sessionUser.id } })
     if (!user) return NextResponse.json({ error: 'Usuário não encontrado' }, { status: 404 })
 
+    // 23/12: conta na MESMA trava do login (reserva antes do bcrypt), igual ao excluir conta — com um cookie roubado
+    // dava para chutar a senha trocando de IP.
+    const reserva = await reservarTentativa(user.id)
+    if (!reserva)
+      return NextResponse.json({ error: 'Muitas tentativas. Tente de novo mais tarde.' }, { status: 429 })
     const valid = await bcrypt.compare(currentPassword, user.password)
     if (!valid)
       return NextResponse.json({ error: 'Senha atual incorreta' }, { status: 401 })
+    await zerarTrava(user.id)
 
     const same = await bcrypt.compare(newPassword, user.password)
     if (same)

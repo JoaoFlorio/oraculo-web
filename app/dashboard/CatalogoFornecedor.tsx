@@ -35,13 +35,55 @@ function linhaCobranca(cat: Cat | null, envio: { creditos: number; paginas: numb
   return `${paginas} página${paginas === 1 ? '' : 's'}${preco ? ` · ${preco}` : ''}${reap ? ' (esse mesmo PDF já tinha sido lido — reaproveitado na hora)' : ''}`
 }
 
-const VEREDITO: Record<string, { rot: string; cor: string; ic: string }> = {
+const VEREDITO: Record<string, { rot: string; rotMl?: string; cor: string; ic: string }> = {
   'oportunidade':    { rot: 'Oportunidade', cor: 'var(--g)',    ic: '🎯' },
+  // 23/12: a conta fecha, mas falta confirmar algo (quantidade, foto, custo, marca…). Os motivos vão no card.
+  'conferir':        { rot: 'Confira antes', cor: 'var(--gold)', ic: '🔎' },
+  'no-ranking':      { rot: 'No ranking, sem preço', cor: 'var(--gold)', ic: '🏆' },
   'margem-apertada': { rot: 'Margem apertada', cor: 'var(--gold)', ic: '⚠️' },
   'sem-demanda':     { rot: 'Sem demanda', cor: 'var(--t3)',   ic: '💤' },
-  'sem-match':       { rot: 'Sem match na Amazon', cor: 'var(--t3)', ic: '❔' },
-  'sem-preco':       { rot: 'Sem preço', cor: 'var(--t3)',     ic: '❔' },
+  'sem-match':       { rot: 'Não encontrado', rotMl: 'Fora do ranking', cor: 'var(--t3)', ic: '❔' },
+  'sem-preco':       { rot: 'Sem preço', rotMl: 'Sem preço ou tarifa', cor: 'var(--t3)',     ic: '❔' },
+  'nao-avaliado':    { rot: 'Não avaliado', cor: 'var(--t3)',  ic: '⏳' },
 }
+
+/* ── Textos do card (23/12) — medido, estimado e "sem dado" nunca se confundem. Varredura antiga não tem os campos
+   novos: tudo aqui aceita a falta deles. ─────────────────────────────────────────────────────────────────── */
+const inteiro = (n: number) => Number(n).toLocaleString('pt-BR')
+const virgula = (n: number) => String(n).replace('.', ',')
+const dataBr = (v: unknown): string | null => { const d = v ? new Date(String(v)) : null; return d && !isNaN(d.getTime()) ? d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : null }
+const diasDesde = (v: unknown): number => { const t = v ? new Date(String(v)).getTime() : NaN; return Number.isFinite(t) ? Math.floor((Date.now() - t) / 86400000) : 0 }
+
+function textoDemanda(r: Resultado, ml: boolean): { val: string; sub: string; tem: boolean } {
+  const d = r.demanda
+  if (!r.match) return { val: '—', sub: '', tem: false }
+  if (ml) {
+    const total = d?.vendidosTotal !== undefined ? d.vendidosTotal : d?.vendasMes   // antes o total do ML ia em vendasMes
+    const pos = d?.posicaoRanking || d?.bsr
+    if (total != null) return { val: `${inteiro(total)} vendidos`, sub: `total do anúncio${pos ? ` · ${pos}º no ranking` : ''}`, tem: true }
+    return pos ? { val: `${pos}º lugar`, sub: 'entre os mais vendidos da categoria', tem: true } : { val: 'Sem dado', sub: 'o Mercado Livre não informou', tem: false }
+  }
+  if (!d || (!d.bsr && d.fonte !== 'medido')) return { val: 'Sem dado', sub: 'a Amazon não informou', tem: false }
+  if (d.fonte === 'medido') return { val: `${inteiro(d.vendasMes)}+/mês`, sub: 'medido · selo da Amazon', tem: true }
+  return { val: d.vendasMes < 5 ? 'menos de 5/mês' : `~${inteiro(d.vendasMes)}/mês`, sub: `estimado · ranking ${inteiro(d.bsr)}`, tem: true }
+}
+function textoAvaliacao(r: Resultado): { val: string; sub: string; nota: number | null } {
+  const a = r.avaliacao
+  if (!r.match) return { val: '—', sub: '', nota: null }
+  if (!a || (a.nota == null && a.quantidade == null)) return { val: 'Não lida', sub: 'confira no link', nota: null }
+  const lida = dataBr(a.lidoEm)
+  return { val: a.nota != null ? `${virgula(Number(Number(a.nota).toFixed(1)))} de 5` : 'Sem nota', sub: `${a.quantidade != null ? `${inteiro(a.quantidade)} avaliações` : 'quantidade não lida'}${lida ? ` · ${lida}` : ''}`, nota: a.nota ?? null }
+}
+const textoCusto = (r: Resultado) => r.quantidadeAnuncio > 1 && r.custoComparado > 0 ? `custo de ${r.quantidadeAnuncio} un. ${brl(r.custoComparado)}` : `custo ${brl(r.custoUn)}`
+const textoMargem = (r: Resultado, ml: boolean) => r.margemPct == null ? '' : [r.impostoPct != null ? `já com ${virgula(r.impostoPct)}% de imposto` : 'antes de imposto', ml ? '' : r.tarifaFonte === 'amazon' ? 'tarifa da Amazon' : 'tarifas estimadas'].filter(Boolean).join(' · ')
+const textoFoto = (r: Resultado): { txt: string; ok: boolean } | null => !r.match ? null
+  : r.visual?.mesmo === 'sim' ? { txt: 'Foto confere', ok: true } : r.visual?.mesmo === 'incerto' ? { txt: 'Foto incerta', ok: false } : r.visual?.mesmo === 'nao' ? { txt: 'Foto diferente', ok: false } : { txt: 'Foto não conferida', ok: false }
+const alertasDe = (r: Resultado): string[] => (Array.isArray(r.alertas) && r.alertas.length ? r.alertas : r.alertaMarca ? [r.alertaMarca] : []).map((x: unknown) => String(x).replace(/^⚠️\s*/, ''))
+const rotuloVeredito = (v: string, ml: boolean) => { const b = VEREDITO[v] || VEREDITO['sem-match']; return ml && b.rotMl ? b.rotMl : b.rot }
+
+type Aba = 'oportunidade' | 'conferir' | 'no-ranking' | 'todos'
+interface AbaInfo { id: Aba; lbl: string; itens: Resultado[] }
+const AVISO_ML = 'Desde 23/11/2026 o Mercado Livre não libera o preço dos concorrentes. Por isso, aqui você vê quais produtos do seu catálogo estão entre os mais vendidos e em que posição. O preço você confere no link.'
 
 export default function CatalogoFornecedor({ marketplace = 'amazon' }: { marketplace?: 'amazon' | 'ml' }) {
   const [cat, setCat] = useState<Cat | null>(null)
@@ -49,7 +91,7 @@ export default function CatalogoFornecedor({ marketplace = 'amazon' }: { marketp
   const [enviando, setEnviando] = useState(false)
   const [erro, setErro] = useState<string | null>(null)
   const [cobrado, setCobrado] = useState<{ creditos: number; paginas: number; reaproveitado: boolean } | null>(null)   // último upload (preço real, depois de contar as páginas)
-  const [filtro, setFiltro] = useState<'todos' | 'oportunidade'>('oportunidade')
+  const [filtroEscolhido, setFiltro] = useState<Aba | null>(null)   // null = abre na primeira aba que tem produto
   const fileRef = useRef<HTMLInputElement>(null)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const lastPartialRef = useRef(0)
@@ -89,7 +131,7 @@ export default function CatalogoFornecedor({ marketplace = 'amazon' }: { marketp
 
   async function subir(f: File) {
     if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') { setErro('Envie o catálogo em PDF.'); return }
-    setErro(null); setEnviando(true); setResultados([]); setCobrado(null)
+    setErro(null); setEnviando(true); setResultados([]); setFiltro(null); setCobrado(null)
     try {
       const r = await fetch(`/api/agent/fornecedor?nome=${encodeURIComponent(f.name)}`, { method: 'POST', body: f })
       const d = await r.json().catch(() => null)
@@ -107,6 +149,8 @@ export default function CatalogoFornecedor({ marketplace = 'amazon' }: { marketp
       const d = await r.json().catch(() => null)
       // 08/10: a 2ª varredura em diante custa 5 créditos — sem saldo (ou no teto diário) o motivo aparece aqui.
       if (!r.ok || d?.ok === false) setErro(d?.erro || d?.error || 'não consegui iniciar a varredura')
+      else setResultados([])   // 23/12: não misturar a análise antiga com a nova
+      lastPartialRef.current = 0
       await carregarStatus()
     }
     catch { setErro('falha ao iniciar a varredura') }
@@ -120,15 +164,24 @@ export default function CatalogoFornecedor({ marketplace = 'amazon' }: { marketp
   const pctVarr = vr?.total > 0 ? Math.min(100, Math.round((Number(vr.progresso) / Number(vr.total)) * 100)) : null
 
   const oportunidades = resultados.filter(r => r.veredito === 'oportunidade')
-  const mostrados = (filtro === 'oportunidade' && oportunidades.length ? oportunidades : resultados)
-    .slice().sort((a, b) => (b.margemPct ?? -99) - (a.margemPct ?? -99))
+  // 23/12: cada aba mostra só o que promete (antes "Oportunidades" vazia mostrava tudo). A ordem é a do backend.
+  const ml = marketplace === 'ml'
+  const abas: AbaInfo[] = [
+    { id: 'oportunidade', lbl: 'Oportunidades', itens: oportunidades },
+    { id: 'conferir', lbl: 'Confira antes', itens: resultados.filter(r => r.veredito === 'conferir') },
+    ...(ml ? [{ id: 'no-ranking' as const, lbl: 'No ranking', itens: resultados.filter(r => r.veredito === 'no-ranking') }] : []),
+    { id: 'todos', lbl: 'Todos', itens: resultados },
+  ]
+  const filtro: Aba = filtroEscolhido ?? (abas.find(a => a.itens.length) || abas[0]).id
+  const mostrados = (abas.find(a => a.id === filtro) || abas[0]).itens
+  const naoAvaliados = resultados.length ? resultados.filter(r => r.veredito === 'nao-avaliado').length : Number(vr?.nao_avaliados) || 0
 
   const card = { background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14 }
   const cobranca = linhaCobranca(cat, cobrado)
 
   if (novo) return (
     <CatalogoOuro marketplace={marketplace} cat={cat} vr={vr} st={st} resultados={resultados} oportunidades={oportunidades}
-      mostrados={mostrados} filtro={filtro} setFiltro={setFiltro} erro={erro} cobranca={cobranca} enviando={enviando}
+      abas={abas} naoAvaliados={naoAvaliados} mostrados={mostrados} filtro={filtro} setFiltro={setFiltro} erro={erro} cobranca={cobranca} enviando={enviando}
       extraindo={extraindo} pl={pl} pt={pt} pctExtra={pctExtra} pctVarr={pctVarr} fileRef={fileRef} subir={subir} varrer={varrer} />
   )
 
@@ -141,7 +194,7 @@ export default function CatalogoFornecedor({ marketplace = 'amazon' }: { marketp
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--t1)', letterSpacing: '-0.01em' }}>Analisar meu catálogo</div>
             <div style={{ fontSize: 11.5, color: 'var(--t3)', marginTop: 2 }}>
-              Suba o PDF do fornecedor — o NEO lê, cruza cada produto na {marketplace === 'ml' ? 'Mercado Livre' : 'Amazon'} e te devolve os que valem a pena: <b style={{ color: 'var(--t2)' }}>demanda, preço e margem</b> já prontos.
+              Suba o PDF do fornecedor — o NEO lê, compara {ml ? 'com os mais vendidos do Mercado Livre' : 'cada produto na Amazon'} e te devolve os que valem a pena: <b style={{ color: 'var(--t2)' }}>demanda, preço e margem</b> já prontos.
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--gold)', marginTop: 6, fontWeight: 700 }}>
               💳 A leitura é cobrada por páginas: <b>{TABELA_PRECO_LEITURA}</b>.{cobranca ? <span style={{ color: 'var(--t2)', fontWeight: 600 }}> ✅ Este catálogo: {cobranca}.</span> : null}
@@ -161,12 +214,12 @@ export default function CatalogoFornecedor({ marketplace = 'amazon' }: { marketp
           <div style={{ marginTop: 12, padding: '10px 12px', borderRadius: 10, background: tint('var(--gold)', 6) }}>
             <div style={{ fontSize: 12, color: 'var(--t2)', display: 'flex', alignItems: 'center', gap: 8 }}>
               <span className="ora-spin" style={{ display: 'inline-block', width: 12, height: 12, border: '2px solid ' + tint('var(--gold)', 35), borderTopColor: 'var(--gold)', borderRadius: '50%' }} />
-              <b>{cat.nome_arquivo}</b>: {cat.etapa === 'subindo' ? 'subindo o PDF pro NEO…' : pt > 0 ? `lendo página ${pl}/${pt}…` : 'lendo o catálogo…'}
+              <b>{cat.nome_arquivo}</b>: {cat.etapa === 'subindo' ? 'subindo o PDF para o NEO…' : pt > 0 ? `lendo página ${pl}/${pt}…` : 'lendo o catálogo…'}
             </div>
             {pctExtra != null && <Barra pct={pctExtra} />}
           </div>
         )}
-        {cat && st === 'erro' && <div style={{ marginTop: 10, fontSize: 12, color: 'var(--r)' }}>❌ {cat.erro || 'não consegui ler esse catálogo'} <span style={{ color: 'var(--t3)' }}>(os créditos voltaram pra você)</span></div>}
+        {cat && st === 'erro' && <div style={{ marginTop: 10, fontSize: 12, color: 'var(--r)' }}>❌ {cat.erro || 'não consegui ler esse catálogo'} <span style={{ color: 'var(--t3)' }}>(os créditos voltaram para você)</span></div>}
         {cat && st === 'pronto' && cat.aviso && <div style={{ marginTop: 10, fontSize: 12, color: 'var(--gold)' }}>⚠️ {cat.aviso}</div>}
 
         {/* Catálogo pronto → varrer / progresso da varredura */}
@@ -175,18 +228,20 @@ export default function CatalogoFornecedor({ marketplace = 'amazon' }: { marketp
             <span style={{ fontSize: 12, color: 'var(--t2)' }}>✅ <b>{cat.total}</b> produtos lidos.</span>
             {(!vr || vr.status === 'erro') && (
               <button onClick={varrer} style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold)', background: tint('var(--gold)', 10), border: '1px solid ' + tint('var(--gold)', 30), borderRadius: 9, padding: '7px 13px', cursor: 'pointer', fontFamily: 'inherit' }}>
-                🔍 Analisar na {marketplace === 'ml' ? 'ML' : 'Amazon'}
+                🔍 Analisar {ml ? 'no ML' : 'na Amazon'}
               </button>
             )}
             {vr?.status === 'rodando' && (
               <div style={{ flex: 1, minWidth: 160 }}>
-                <div style={{ fontSize: 11.5, color: 'var(--t3)' }}>Cruzando na {marketplace === 'ml' ? 'ML' : 'Amazon'}: <b style={{ color: 'var(--t2)' }}>{vr.progresso}/{vr.total}</b> (pode sair, continua sozinho)</div>
+                <div style={{ fontSize: 11.5, color: 'var(--t3)' }}>Cruzando {ml ? 'no ML' : 'na Amazon'}: <b style={{ color: 'var(--t2)' }}>{vr.progresso}/{vr.total}</b> (pode sair, continua sozinho)</div>
                 {pctVarr != null && <Barra pct={pctVarr} />}
               </div>
             )}
-            {vr?.status === 'pronta' && <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--g)' }}>🎯 {Number(vr.oportunidades) || 0} oportunidades</span>}
+            {vr?.status === 'pronta' && <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--g)' }}>🎯 {resultados.length ? oportunidades.length : Number(vr.oportunidades) || 0} oportunidades{dataBr(vr.terminado_em) ? ` · análise de ${dataBr(vr.terminado_em)}` : ''}</span>}
           </div>
         )}
+        {ml && <div style={{ marginTop: 10, fontSize: 12, color: 'var(--gold)' }}>{AVISO_ML}</div>}
+        {naoAvaliados > 0 && <div style={{ marginTop: 10, fontSize: 12, color: 'var(--gold)' }}>{naoAvaliados} produtos não foram avaliados porque a Amazon não respondeu.</div>}
       </div>
 
       {/* Aviso do NEO durante a varredura — o seller entende que leva tempo e que
@@ -195,7 +250,7 @@ export default function CatalogoFornecedor({ marketplace = 'amazon' }: { marketp
         <div style={{ ...card, borderColor: tint('var(--gold)', 26), background: tint('var(--gold)', 6), padding: '12px 14px', marginBottom: 14, display: 'flex', alignItems: 'flex-start', gap: 10 }}>
           <span className="ora-spin" style={{ display: 'inline-block', width: 14, height: 14, marginTop: 2, flexShrink: 0, border: '2px solid ' + tint('var(--gold)', 35), borderTopColor: 'var(--gold)', borderRadius: '50%' }} />
           <div style={{ fontSize: 12, color: 'var(--t2)', lineHeight: 1.5 }}>
-            <b style={{ color: 'var(--t1)' }}>O NEO está garimpando cada produto na {marketplace === 'ml' ? 'Mercado Livre' : 'Amazon'}</b> — isso leva um tempo (catálogo grande passa de uma hora).
+            <b style={{ color: 'var(--t1)' }}>O NEO está comparando o catálogo {ml ? 'com os mais vendidos do Mercado Livre' : 'com a Amazon'}</b> — isso leva um tempo (catálogo grande passa de uma hora).
             {oportunidades.length > 0
               ? <> Já achei <b style={{ color: 'var(--g)' }}>{oportunidades.length} oportunidade{oportunidades.length > 1 ? 's' : ''}</b> em {Number(vr.progresso) || 0}/{Number(vr.total) || 0} cruzados — e vão aparecendo aqui embaixo conforme saem.</>
               : <> Já cruzei {Number(vr.progresso) || 0}/{Number(vr.total) || 0}; as oportunidades aparecem aqui assim que a primeira sair.</>}
@@ -209,11 +264,11 @@ export default function CatalogoFornecedor({ marketplace = 'amazon' }: { marketp
       {(vr?.status === 'pronta' || vr?.status === 'rodando') && resultados.length > 0 && (
         <>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' as const }}>
-            {[{ id: 'oportunidade', lbl: `Oportunidades (${oportunidades.length})` }, { id: 'todos', lbl: `Todos (${resultados.length})` }].map(f => (
-              <button key={f.id} onClick={() => setFiltro(f.id as any)}
+            {abas.map(f => (
+              <button key={f.id} onClick={() => setFiltro(f.id)}
                 style={{ fontSize: 11.5, fontWeight: 700, padding: '6px 12px', borderRadius: 99, cursor: 'pointer', fontFamily: 'inherit',
                   color: filtro === f.id ? '#02020A' : 'var(--t2)', background: filtro === f.id ? 'var(--gold)' : 'transparent', border: '1px solid ' + (filtro === f.id ? 'transparent' : 'var(--line)') }}>
-                {f.lbl}
+                {f.lbl} ({f.itens.length})
               </button>
             ))}
             {vr?.status === 'rodando' && <span style={{ fontSize: 10.5, color: 'var(--t4)' }}>parcial · atualiza sozinho</span>}
@@ -237,12 +292,10 @@ function Barra({ pct }: { pct: number }) {
 
 function CardResultado({ r, card, marketplace = 'amazon' }: { r: Resultado; card: React.CSSProperties; marketplace?: 'amazon' | 'ml' }) {
   const ml = marketplace === 'ml'
-  const praca = ml ? 'ML' : 'Amazon'
   const base = VEREDITO[r.veredito] || VEREDITO['sem-match']
-  // 'sem-match' cita a praça — no ML o texto genérico "na Amazon" mentiria.
-  const v = r.veredito === 'sem-match' ? { ...base, rot: `Sem match no ${praca}` } : base
+  const v = { ...base, rot: rotuloVeredito(r.veredito, ml) }
   const m = r.match
-  const dem = r.demanda
+  const dem = textoDemanda(r, ml), av = textoAvaliacao(r), alertas = alertasDe(r)
   const corMargem = r.margemPct == null ? 'var(--t3)' : r.margemPct >= 15 ? 'var(--g)' : r.margemPct >= 0 ? 'var(--gold)' : 'var(--r)'
   const conteudo = (
     <>
@@ -259,15 +312,13 @@ function CardResultado({ r, card, marketplace = 'amazon' }: { r: Resultado; card
         {v.ic} {v.rot}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 11, fontVariantNumeric: 'tabular-nums' as const }}>
-        <Num rot="Demanda"
-          val={dem ? (ml ? `${Number(dem.vendasMes).toLocaleString('pt-BR')} vend.` : `${dem.vendasMes}/mês`) : '—'}
-          sub={dem ? (ml ? (dem.bsr ? `#${dem.bsr} no ranking` : 'no ranking') : `BSR ${dem.bsr.toLocaleString('pt-BR')}`) : ''}
-          cor="var(--blue)" />
-        <Num rot="Preço venda" val={r.precoVenda != null ? brl(r.precoVenda) : '—'} sub={`custo ${brl(r.custoUn)}`} cor="var(--t1)" />
-        <Num rot="Margem" val={r.margemPct != null ? `${r.margemPct}%` : '—'} sub={r.lucroUn != null ? `lucro ${brl(r.lucroUn)}/un` : ''} cor={corMargem} />
-        <Num rot="Avaliação" val="—" sub={`via ${praca} (em breve)`} cor="var(--t3)" />
+        <Num rot="Demanda" val={dem.val} sub={dem.sub} cor={dem.tem ? 'var(--blue)' : 'var(--t3)'} />
+        <Num rot="Preço venda" val={r.precoVenda > 0 ? brl(r.precoVenda) : '—'} sub={textoCusto(r)} cor="var(--t1)" />
+        <Num rot="Margem" val={r.margemPct != null ? `${virgula(r.margemPct)}%` : '—'} sub={textoMargem(r, ml)} cor={corMargem} />
+        <Num rot="Avaliação" val={av.val} sub={av.sub} cor={av.nota == null ? 'var(--t3)' : av.nota >= 4 ? 'var(--g)' : av.nota >= 3 ? 'var(--gold)' : 'var(--r)'} />
       </div>
-      {r.nota && <div style={{ fontSize: 10, color: 'var(--t3)', marginTop: 9, lineHeight: 1.4 }}>{String(r.nota).slice(0, 160)}</div>}
+      {alertas.length > 0 && <ul style={{ margin: '9px 0 0', paddingLeft: 16, fontSize: 10.5, color: 'var(--gold)', lineHeight: 1.45 }}>{alertas.map(a => <li key={a}>{a}</li>)}</ul>}
+      {r.nota && <div style={{ fontSize: 10, color: 'var(--t3)', marginTop: 9, lineHeight: 1.4 }}>{String(r.nota)}</div>}
     </>
   )
   return m?.link
@@ -294,34 +345,48 @@ function Num({ rot, val, sub, cor }: { rot: string; val: string; sub?: string; c
 
 const COR_VEREDITO_OURO: Record<string, string> = {
   'oportunidade': 'var(--ou-verde)',
+  'conferir': 'var(--ou-ouro)',
+  'no-ranking': 'var(--ou-ouro)',
   'margem-apertada': 'var(--ou-ouro)',
 }
 
-function CatalogoOuro({ marketplace, cat, vr, st, resultados, oportunidades, mostrados, filtro, setFiltro, erro, cobranca, enviando,
+function CatalogoOuro({ marketplace, cat, vr, st, resultados, oportunidades, abas, naoAvaliados, mostrados, filtro, setFiltro, erro, cobranca, enviando,
   extraindo, pl, pt, pctExtra, pctVarr, fileRef, subir, varrer }: {
   marketplace: 'amazon' | 'ml'; cat: Cat | null; vr: any; st: any; resultados: Resultado[]; oportunidades: Resultado[]; mostrados: Resultado[]
-  filtro: 'todos' | 'oportunidade'; setFiltro: (f: 'todos' | 'oportunidade') => void; erro: string | null; cobranca: string | null; enviando: boolean
+  abas: AbaInfo[]; naoAvaliados: number; filtro: Aba; setFiltro: (f: Aba | null) => void; erro: string | null; cobranca: string | null; enviando: boolean
   extraindo: boolean; pl: number; pt: number; pctExtra: number | null; pctVarr: number | null
   fileRef: React.RefObject<HTMLInputElement | null>; subir: (f: File) => void; varrer: () => void
 }) {
   const ml = marketplace === 'ml'
-  const pracaCurta = ml ? 'ML' : 'Amazon'
   const temGrade = (vr?.status === 'pronta' || vr?.status === 'rodando') && resultados.length > 0
   const abrir = () => fileRef.current?.click()
+  const [confirmando, setConfirmando] = useState(false)
+  const analisadoEm = vr?.status === 'pronta' ? dataBr(vr.terminado_em) : null
+  const analiseVelha = analisadoEm ? diasDesde(vr.terminado_em) > 15 : false
+  const pdfEm = dataBr(cat?.criado_em)
+  const nDe = (id: Aba) => abas.find(a => a.id === id)?.itens.length || 0
 
   const recursos = (
     <RecursosOuro itens={[
       { icone: IcOuro.pdf, titulo: 'Leitura do PDF', texto: 'O NEO lê o catálogo página por página e separa cada produto com o seu custo.' },
-      { icone: IcOuro.lupa, titulo: `Cruzamento ${ml ? 'no Mercado Livre' : 'na Amazon'}`, texto: `Cada produto é buscado ${ml ? 'no Mercado Livre' : 'na Amazon'} pra achar quem já vende igual.` },
-      { icone: IcOuro.grafico, titulo: 'Demanda e preço', texto: 'Quanto vende por mês e por quanto está sendo vendido hoje.' },
-      { icone: IcOuro.moeda, titulo: 'Margem e veredito', texto: 'Margem e lucro por unidade a partir do seu custo — e o que é oportunidade.' },
+      ...(ml ? [
+        { icone: IcOuro.lupa, titulo: 'Comparação com os mais vendidos', texto: 'O seu catálogo é comparado com os mais vendidos das principais categorias do Mercado Livre.' },
+        { icone: IcOuro.grafico, titulo: 'Posição no ranking', texto: 'Quem já está entre os mais vendidos, e em que lugar.' },
+        { icone: IcOuro.moeda, titulo: 'Preço no link', texto: 'O Mercado Livre não libera o preço dos concorrentes. Você confere no anúncio.' },
+      ] : [
+        { icone: IcOuro.lupa, titulo: 'Busca na Amazon', texto: 'Cada produto é buscado na Amazon para achar quem já vende igual.' },
+        { icone: IcOuro.grafico, titulo: 'Demanda e avaliação', texto: 'Quanto vende por mês e a nota do anúncio, quando já foi lida.' },
+        { icone: IcOuro.moeda, titulo: 'Margem e veredito', texto: 'Margem pelo seu custo. O que falta confirmar aparece no card.' },
+      ]),
     ]} />
   )
 
   return (
     <div className={`ouro-pagina ${o.pagina}`}>
       <CabecalhoOuro grupo={ml ? 'Mercado Livre' : 'Mineração · Amazon'} titulo="Analisar" destaque="catálogo"
-        sub={<>Suba o PDF do fornecedor. O NEO lê cada produto, cruza {ml ? 'no Mercado Livre' : 'na Amazon'} e te devolve os que valem a pena: <strong>demanda, preço e margem</strong> já prontos.</>} />
+        sub={ml
+          ? <>Suba o PDF do fornecedor. O NEO lê cada produto e mostra quais já estão <strong>entre os mais vendidos</strong> do Mercado Livre.</>
+          : <>Suba o PDF do fornecedor. O NEO lê cada produto, busca na Amazon e mostra os que valem a pena: <strong>demanda, avaliação, preço e margem</strong>.</>} />
 
       <input ref={fileRef} type="file" accept="application/pdf,.pdf" hidden onChange={e => e.target.files?.[0] && subir(e.target.files[0])} />
 
@@ -334,13 +399,15 @@ function CatalogoOuro({ marketplace, cat, vr, st, resultados, oportunidades, mos
         </div>
       </div>
 
+      {ml && <div className={o.aviso}>{AVISO_ML}</div>}
+
       {erro && <div className={o.erro}>{erro}</div>}
 
       {/* SEM catálogo → upload é o protagonista */}
       {!cat && (
         <div className={`${o.cartao} ${o.upload}`}>
           <VazioOuro icone={IcOuro.pdf} titulo="Suba o catálogo do fornecedor"
-            texto={<>Envie o PDF com os produtos e os preços de custo. O NEO lê sozinho e monta a lista pra cruzar {ml ? 'no Mercado Livre' : 'na Amazon'}.</>}
+            texto={<>Envie o PDF com os produtos e os preços de custo. O NEO lê sozinho e monta a lista para cruzar {ml ? 'no Mercado Livre' : 'na Amazon'}.</>}
             acao={
               <button type="button" className="ouro-botao" onClick={abrir} disabled={extraindo}>
                 {enviando ? <><span className="ouro-gira" aria-hidden="true" />Enviando…</> : <>Enviar PDF <span aria-hidden="true">→</span></>}
@@ -360,27 +427,44 @@ function CatalogoOuro({ marketplace, cat, vr, st, resultados, oportunidades, mos
               <div className={o.resumoStatus}>
                 {extraindo ? 'Lendo o catálogo…'
                   : st === 'erro' ? 'Não foi possível ler'
-                  : st === 'pronto' && vr?.status === 'pronta' ? <span className={o.ok}>Análise concluída {ml ? 'no ML' : 'na Amazon'}</span>
+                  : st === 'pronto' && vr?.status === 'pronta' ? <span className={o.ok}>Análise {ml ? 'no ML' : 'na Amazon'} concluída{analisadoEm ? ` em ${analisadoEm}` : ''}</span>
                   : st === 'pronto' && vr?.status === 'rodando' ? `Cruzando ${ml ? 'no ML' : 'na Amazon'}…`
-                  : st === 'pronto' ? <><b>{cat.total}</b> produtos lidos — pronto pra cruzar</>
+                  : st === 'pronto' ? <><b>{cat.total}</b> produtos lidos — pronto para cruzar</>
                   : null}
               </div>
             </div>
+            {/* 23/12: refazer a análise da Amazon. No ML não aparece: sem preço liberado, pagar de novo não traz nada novo. */}
+            {!ml && st === 'pronto' && vr?.status === 'pronta' && (confirmando
+              ? <>
+                  <button type="button" className="ouro-botao" onClick={() => { setConfirmando(false); setFiltro(null); varrer() }}>Confirmar: 5 créditos</button>
+                  <button type="button" className={o.secundario} onClick={() => setConfirmando(false)}>Cancelar</button>
+                </>
+              : <button type="button" className={o.secundario} onClick={() => setConfirmando(true)}>Atualizar análise (5 créditos)</button>)}
             <button type="button" className={o.secundario} onClick={abrir} disabled={extraindo}>Trocar catálogo</button>
           </div>
+          {st === 'pronto' && pdfEm && (
+            <div className={o.datas}>Custos do PDF enviado em <b>{pdfEm}</b>{diasDesde(cat.criado_em) > 60 ? '. Já faz mais de 60 dias: peça a tabela nova ao fornecedor.' : '.'}
+              {analiseVelha && <> Análise com mais de 15 dias: preço e demanda podem ter mudado.</>}</div>
+          )}
+          {st === 'pronto' && Array.isArray(cat.amostra) && cat.amostra.length > 0 && (
+            <div className={o.datas}>Confira a leitura: {cat.amostra.slice(0, 3).map((p: any) => `${p.nome}: ${brl(p.custoUn)} por unidade${p.precoIncerto ? ' (em dúvida)' : ''}`).join(' · ')}</div>
+          )}
+          {naoAvaliados > 0 && vr?.status === 'pronta' && (
+            <div className={o.aviso}>{naoAvaliados === 1 ? '1 produto não foi avaliado' : `${naoAvaliados} produtos não foram avaliados`} porque a Amazon não respondeu. Isso não quer dizer que {naoAvaliados === 1 ? 'ele não venda' : 'eles não vendam'}.</div>
+          )}
 
           {/* Progresso da EXTRAÇÃO */}
           {extraindo && (
             <div className={o.progresso}>
               <div className={o.progressoLinha}>
                 <span className={o.gira} aria-hidden="true" />
-                <span><b>{cat.nome_arquivo}</b>: {cat.etapa === 'subindo' ? 'subindo o PDF pro NEO…' : pt > 0 ? `lendo página ${pl}/${pt}…` : 'lendo o catálogo…'}</span>
+                <span><b>{cat.nome_arquivo}</b>: {cat.etapa === 'subindo' ? 'subindo o PDF para o NEO…' : pt > 0 ? `lendo página ${pl}/${pt}…` : 'lendo o catálogo…'}</span>
                 {pctExtra != null && <span className={o.pct}>{pctExtra}%</span>}
               </div>
               {pctExtra != null && <BarraOuro pct={pctExtra} />}
             </div>
           )}
-          {st === 'erro' && <div className={o.erro}>{cat.erro || 'não consegui ler esse catálogo'} (os créditos voltaram pra você)</div>}
+          {st === 'erro' && <div className={o.erro}>{cat.erro || 'não consegui ler esse catálogo'} (os créditos voltaram para você)</div>}
           {st === 'pronto' && cat.aviso && <div className={o.erro}>{cat.aviso}</div>}
 
           {/* Contadores */}
@@ -399,7 +483,13 @@ function CatalogoOuro({ marketplace, cat, vr, st, resultados, oportunidades, mos
               {(vr?.status === 'rodando' || vr?.status === 'pronta') && (
                 <div className={o.kpi}>
                   <div className={o.kicker}>Oportunidades</div>
-                  <div className={`${o.kpiVal} ${o.kpiVerde}`}>{vr.status === 'pronta' ? (Number(vr.oportunidades) || 0) : oportunidades.length}</div>
+                  <div className={`${o.kpiVal} ${o.kpiVerde}`}>{resultados.length ? oportunidades.length : Number(vr.oportunidades) || 0}</div>
+                </div>
+              )}
+              {(vr?.status === 'rodando' || vr?.status === 'pronta') && (
+                <div className={o.kpi}>
+                  <div className={o.kicker}>{ml ? 'No ranking, sem preço' : 'Confira antes'}</div>
+                  <div className={`${o.kpiVal} ${o.kpiOuro}`}>{ml ? (resultados.length ? nDe('no-ranking') : Number(vr.no_ranking) || 0) : (resultados.length ? nDe('conferir') : Number(vr.conferir) || 0)}</div>
                 </div>
               )}
             </div>
@@ -423,8 +513,9 @@ function CatalogoOuro({ marketplace, cat, vr, st, resultados, oportunidades, mos
         <div className={o.rodando}>
           <span className={o.gira} aria-hidden="true" />
           <div>
-            <b>O NEO está garimpando cada produto {ml ? 'no Mercado Livre' : 'na Amazon'}</b> — isso leva um tempo (catálogo grande passa de uma hora).
-            {oportunidades.length > 0
+            {ml ? <b>O NEO está comparando o seu catálogo com os mais vendidos do Mercado Livre.</b>
+              : <><b>O NEO está buscando cada produto na Amazon.</b> Isso leva um tempo (catálogo grande passa de uma hora).</>}
+            {ml ? null : oportunidades.length > 0
               ? <> Já achei <b className={o.verde}>{oportunidades.length} oportunidade{oportunidades.length > 1 ? 's' : ''}</b> em {Number(vr.progresso) || 0}/{Number(vr.total) || 0} cruzados — e vão aparecendo aqui embaixo conforme saem.</>
               : <> Já cruzei {Number(vr.progresso) || 0}/{Number(vr.total) || 0}; as oportunidades aparecem aqui assim que a primeira sair.</>}
             {' '}Pode fechar a aba, continua sozinho.
@@ -437,19 +528,19 @@ function CatalogoOuro({ marketplace, cat, vr, st, resultados, oportunidades, mos
         <div className={o.cartao}>
           {extraindo ? (
             <VazioOuro icone={IcOuro.pdf} titulo="Lendo o seu catálogo"
-              texto={<>Assim que a leitura terminar, os produtos ficam prontos pra cruzar {ml ? 'no Mercado Livre' : 'na Amazon'}.</>} />
+              texto={<>Assim que a leitura terminar, os produtos ficam prontos para cruzar {ml ? 'no Mercado Livre' : 'na Amazon'}.</>} />
           ) : st === 'erro' ? (
             <VazioOuro icone={IcOuro.pdf} titulo="Não consegui ler esse catálogo" texto="Envie o PDF de novo ou tente outro arquivo do fornecedor."
               acao={<button type="button" className="ouro-botao" onClick={abrir}>Enviar outro PDF <span aria-hidden="true">→</span></button>} />
           ) : st === 'pronto' && (!vr || vr.status === 'erro') ? (
-            <VazioOuro icone={IcOuro.lupa} titulo={`${Number(cat.total) || 0} produtos prontos pra cruzar`}
-              texto={<>O NEO busca cada produto {ml ? 'no Mercado Livre' : 'na Amazon'} e calcula demanda, preço e margem.</>}
-              acao={<button type="button" className="ouro-botao" onClick={varrer}>Analisar na {pracaCurta} <span aria-hidden="true">→</span></button>} />
+            <VazioOuro icone={IcOuro.lupa} titulo={`${Number(cat.total) || 0} produtos prontos para cruzar`}
+              texto={ml ? <>O NEO compara o catálogo com os mais vendidos do Mercado Livre e mostra a posição de cada um.</> : <>O NEO busca cada produto na Amazon e calcula demanda, preço e margem.</>}
+              acao={<button type="button" className="ouro-botao" onClick={varrer}>Analisar {ml ? 'no ML' : 'na Amazon'} <span aria-hidden="true">→</span></button>} />
           ) : st === 'pronto' && vr?.status === 'pronta' ? (
-            <VazioOuro icone={IcOuro.alvo} titulo="Nenhum produto pra mostrar"
-              texto={<>A análise terminou sem produtos cruzados {ml ? 'no Mercado Livre' : 'na Amazon'}. Troque o catálogo pra analisar outro fornecedor.</>} />
+            <VazioOuro icone={IcOuro.alvo} titulo="Nenhum produto para mostrar"
+              texto={<>A análise terminou sem produtos cruzados {ml ? 'no Mercado Livre' : 'na Amazon'}. Troque o catálogo para analisar outro fornecedor.</>} />
           ) : (
-            <VazioOuro icone={IcOuro.catalogo} titulo="Preparando o catálogo" texto={`O NEO está organizando os dados pra cruzar ${ml ? 'no Mercado Livre' : 'na Amazon'}.`} />
+            <VazioOuro icone={IcOuro.catalogo} titulo="Preparando o catálogo" texto={`O NEO está organizando os dados para cruzar ${ml ? 'no Mercado Livre' : 'na Amazon'}.`} />
           )}
         </div>
       )}
@@ -460,14 +551,23 @@ function CatalogoOuro({ marketplace, cat, vr, st, resultados, oportunidades, mos
       {temGrade && (
         <>
           <div className={o.abas} role="tablist">
-            {[{ id: 'oportunidade' as const, lbl: 'Oportunidades', n: oportunidades.length }, { id: 'todos' as const, lbl: 'Todos', n: resultados.length }].map(f => (
+            {abas.map(f => (
               <button key={f.id} type="button" role="tab" aria-selected={filtro === f.id} onClick={() => setFiltro(f.id)}
                 className={`${o.aba} ${filtro === f.id ? o.abaAtiva : ''}`}>
-                {f.lbl} <span>{f.n}</span>
+                {f.lbl} <span>{f.itens.length}</span>
               </button>
             ))}
             {vr?.status === 'rodando' && <span className={o.parcial}>parcial · atualiza sozinho</span>}
           </div>
+          {filtro === 'conferir' && mostrados.length > 0 && <div className={o.datas}>A conta destes produtos fecha, mas falta confirmar um ponto. O motivo está em cada card.</div>}
+          {mostrados.length === 0 && (
+            <div className={o.cartao}>
+              <VazioOuro icone={IcOuro.alvo} titulo={filtro === 'oportunidade' ? 'Nenhuma oportunidade confirmada' : 'Nada nesta lista'}
+                texto={nDe('conferir') ? `${nDe('conferir')} ${nDe('conferir') === 1 ? 'produto passa' : 'produtos passam'} na conta e só ${nDe('conferir') === 1 ? 'precisa' : 'precisam'} da sua conferência.`
+                  : nDe('no-ranking') ? `${nDe('no-ranking')} ${nDe('no-ranking') === 1 ? 'produto do seu catálogo está' : 'produtos do seu catálogo estão'} entre os mais vendidos.` : 'Veja a lista completa para entender o motivo de cada produto.'}
+                acao={<button type="button" className="ouro-botao" onClick={() => setFiltro(nDe('conferir') && filtro !== 'conferir' ? 'conferir' : nDe('no-ranking') && filtro !== 'no-ranking' ? 'no-ranking' : 'todos')}>Ver lista <span aria-hidden="true">→</span></button>} />
+            </div>
+          )}
           <div className={o.grade}>
             {mostrados.map((r, i) => <CardOuro key={(r.match?.asin || r.cod || i) + ':' + i} r={r} marketplace={marketplace} />)}
           </div>
@@ -485,12 +585,10 @@ function BarraOuro({ pct }: { pct: number }) {
 
 function CardOuro({ r, marketplace }: { r: Resultado; marketplace: 'amazon' | 'ml' }) {
   const ml = marketplace === 'ml'
-  const pracaCurta = ml ? 'ML' : 'Amazon'
-  const base = VEREDITO[r.veredito] || VEREDITO['sem-match']
-  const rot = r.veredito === 'sem-match' ? `Sem match no ${pracaCurta}` : base.rot
+  const rot = rotuloVeredito(r.veredito, ml)
   const corV = COR_VEREDITO_OURO[r.veredito] || 'var(--ou-t3b)'
   const m = r.match
-  const dem = r.demanda
+  const dem = textoDemanda(r, ml), av = textoAvaliacao(r), foto = textoFoto(r), alertas = alertasDe(r)
   const corMargem = r.margemPct == null ? 'var(--ou-t3)' : r.margemPct >= 15 ? 'var(--ou-verde)' : r.margemPct >= 0 ? 'var(--ou-ouro)' : 'var(--ou-verm)'
   const conteudo = (
     <>
@@ -502,36 +600,41 @@ function CardOuro({ r, marketplace }: { r: Resultado; marketplace: 'amazon' | 'm
           <span className={o.veredito} style={{ color: corV, borderColor: tint(corV, 30), background: tint(corV, 10) }}>{rot}</span>
           <div className={o.titulo}>{m?.titulo || r.nome}</div>
           <div className={o.origem} title={r.nome}>catálogo: {r.nome}</div>
+          {foto && <div className={o.origem} style={{ color: foto.ok ? 'var(--ou-verde)' : 'var(--ou-ouro)' }}>{foto.txt}</div>}
         </div>
       </div>
 
       <div className={o.margem}>
         <div>
           <div className={o.kicker}>Margem</div>
-          <div className={o.margemVal} style={{ color: corMargem }}>{r.margemPct != null ? `${r.margemPct}%` : '—'}</div>
+          <div className={o.margemVal} style={{ color: corMargem }}>{r.margemPct != null ? `${virgula(r.margemPct)}%` : '—'}</div>
+          {r.margemPct != null && <div className={o.numSub}>{textoMargem(r, ml)}</div>}
         </div>
-        {r.lucroUn != null && <div className={o.margemSub}>lucro por unidade<b>{brl(r.lucroUn)}</b></div>}
+        {r.lucroUn != null && <div className={o.margemSub}>lucro por venda<b>{brl(r.lucroUn)}</b></div>}
       </div>
 
       <div className={o.nums}>
         <div>
           <div className={o.kicker}>Demanda</div>
-          <div className={o.numVal} style={{ color: dem ? 'var(--ou-azul)' : 'var(--ou-t3)' }}>
-            {dem ? (ml ? `${Number(dem.vendasMes).toLocaleString('pt-BR')} vend.` : `${dem.vendasMes}/mês`) : '—'}
-          </div>
-          {dem && <div className={o.numSub}>{ml ? (dem.bsr ? `#${dem.bsr} no ranking` : 'no ranking') : `BSR ${dem.bsr.toLocaleString('pt-BR')}`}</div>}
+          <div className={o.numVal} style={{ color: dem.tem ? 'var(--ou-azul)' : 'var(--ou-t3)' }}>{dem.val}</div>
+          {dem.sub && <div className={o.numSub}>{dem.sub}</div>}
         </div>
         <div>
-          <div className={o.kicker}>Preço venda</div>
-          <div className={o.numVal}>{r.precoVenda != null ? brl(r.precoVenda) : '—'}</div>
-          <div className={o.numSub}>custo {brl(r.custoUn)}</div>
+          <div className={o.kicker}>Avaliação</div>
+          <div className={o.numVal} style={{ color: av.nota == null ? 'var(--ou-t3)' : av.nota >= 4 ? 'var(--ou-verde)' : av.nota >= 3 ? 'var(--ou-ouro)' : 'var(--ou-verm)' }}>{av.val}</div>
+          {av.sub && <div className={o.numSub}>{av.sub}</div>}
+        </div>
+        <div className={o.numLargo}>
+          <div className={o.kicker}>Preço de venda</div>
+          <div className={o.numVal}>{r.precoVenda > 0 ? brl(r.precoVenda) : m ? (ml ? 'Veja no link' : 'Sem preço') : '—'}</div>
+          <div className={o.numSub}>{textoCusto(r)}</div>
         </div>
       </div>
 
-      {r.nota && <div className={o.nota}>{String(r.nota).slice(0, 160)}</div>}
+      {alertas.length > 0 && <ul className={o.alertas}>{alertas.map(a => <li key={a}>{a}</li>)}</ul>}
+      {r.nota && <div className={o.nota}>{String(r.nota)}</div>}
 
       <div className={o.rodape}>
-        <span>Avaliação · via {pracaCurta} (em breve)</span>
         {m?.link && <span className={o.verAnuncio}>{ml ? 'Ver no ML' : 'Ver na Amazon'} →</span>}
       </div>
     </>

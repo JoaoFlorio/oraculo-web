@@ -1,6 +1,6 @@
 'use client'
 import React, { useEffect, useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { PortalJanela, useTravaRolagem } from './Janela'
 import { CabecalhoOuro, VazioOuro, IcOuro } from './ouro/Ouro'
 import o from './Fornecedores.ouro.module.css'
 
@@ -19,7 +19,10 @@ interface Fornecedor {
   estado: string | null; ufs: string[]; vendeCpf: boolean; site: string | null; instagram: string | null
   contatos: Contato[]; dica: string | null; temLogo: boolean; logoClara: boolean; produtos?: number
 }
-interface Produto { titulo: string; url: string | null; imagem: string | null; preco: number | null; sku?: string | null; fonte?: string }
+interface Produto { titulo: string; url: string | null; imagem: string | null; preco: number | null; sku?: string | null; fonte?: string
+  em?: string | null; antigo?: boolean; precoIncerto?: boolean }
+/** Quem TEM o item procurado (1 por fornecedor) — vem da busca nos produtos lidos (23/12). */
+interface Achado { fornecedorId: number; titulo: string; preco: number | null; fonte: string; em: string | null; antigo: boolean; precoIncerto?: boolean }
 interface Resp { liberado: boolean; total: number; fornecedores: Fornecedor[] }
 
 const MENSAGEM = 'Olá! Vim pelo Oráculo, do João Florio, e gostaria de receber o catálogo de produtos de vocês.'
@@ -32,6 +35,7 @@ function fone(n: string): string {
 }
 const iniciais = (nome: string) => nome.replace(/\b(importadora|distribuidora|atacado|import|imports|grupo|ltda)\b/gi, '').trim()
   .split(/\s+/).filter(Boolean).slice(0, 2).map(p => p[0]).join('').toUpperCase() || nome.slice(0, 2).toUpperCase()
+const dataBr = (v?: string | null): string | null => { const d = v ? new Date(v) : null; return d && !isNaN(d.getTime()) ? d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : null }
 const semAcento = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 
 function registrar(id: number, acao: 'site' | 'whats' | 'insta' | 'tel' | 'produtos') {
@@ -46,7 +50,7 @@ const Ic = {
   lupa: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg>,
 }
 
-function Card({ f, travado, i, verProdutos }: { f: Fornecedor; travado: boolean; i: number; verProdutos: (f: Fornecedor) => void }) {
+function Card({ f, travado, i, achado, verProdutos }: { f: Fornecedor; travado: boolean; i: number; achado?: Achado; verProdutos: (f: Fornecedor) => void }) {
   const [abrir, setAbrir] = useState(false)
   const [logoOk, setLogoOk] = useState(f.temLogo)
   const whats = f.contatos.filter(c => c.whats)
@@ -68,8 +72,12 @@ function Card({ f, travado, i, verProdutos }: { f: Fornecedor; travado: boolean;
         {f.tags.length > 0 && <div className={o.tags}>{f.tags.slice(0, 3).map(t => <span key={t}>{t}</span>)}</div>}
         {f.categoria && <p className={o.cat} title={f.categoria}>{f.categoria}</p>}
         {f.dica && <p className={o.dica}><b>Dica do João:</b> {f.dica}</p>}
+        {achado && (
+          <p className={o.achado}><b>Tem:</b> {achado.titulo}{achado.preco != null && <> · {brl(achado.preco)}{achado.fonte === 'pdf' ? ' (atacado)' : ' (site)'}{achado.precoIncerto && ', confirme'}</>}
+            {dataBr(achado.em) && <small> · lido em {dataBr(achado.em)}{achado.antigo ? ', pode ter mudado' : ''}</small>}</p>
+        )}
         {!travado && (f.produtos || 0) > 0 && (
-          <button type="button" className={o.verProdutos} onClick={() => verProdutos(f)}>Ver {f.produtos} produtos do site →</button>
+          <button type="button" className={o.verProdutos} onClick={() => verProdutos(f)}>Ver {f.produtos} {f.produtos === 1 ? 'produto' : 'produtos'} →</button>
         )}
       </div>
       <div className={o.acoes}>
@@ -115,31 +123,41 @@ const brl = (n: number) => n.toLocaleString('pt-BR', { style: 'currency', curren
 /** Produtos lidos do site do fornecedor (robô do backend, refeito a cada 14 dias). */
 function ModalProdutos({ f, fechar }: { f: Fornecedor; fechar: () => void }) {
   const [ps, setPs] = useState<Produto[] | null>(null)
+  const [total, setTotal] = useState(0)
   const [erro, setErro] = useState(false)
   useEffect(() => {
     let vivo = true
-    fetch(`/api/fornecedores/${f.id}/produtos`, { cache: 'no-store' }).then(r => r.json()).then(j => { if (vivo) { if (Array.isArray(j?.produtos)) setPs(j.produtos); else setErro(true) } }).catch(() => { if (vivo) setErro(true) })
+    fetch(`/api/fornecedores/${f.id}/produtos`, { cache: 'no-store' }).then(r => r.json()).then(j => { if (vivo) { if (Array.isArray(j?.produtos)) { setPs(j.produtos); setTotal(Number(j.total) || j.produtos.length) } else setErro(true) } }).catch(() => { if (vivo) setErro(true) })
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') fechar() }
     window.addEventListener('keydown', esc)
     return () => { vivo = false; window.removeEventListener('keydown', esc) }
   }, [f.id, fechar])
+  useTravaRolagem()
   const whats = f.contatos.find(c => c.whats)
+  // 23/12: de quando são os preços — a leitura mais recente de cada origem.
+  const ultima = (pdf: boolean) => dataBr(ps?.filter(p => (p.fonte === 'pdf') === pdf && p.em).map(p => p.em!).sort().pop())
+  const emPdf = ultima(true), emSite = ultima(false)
   // 24/10: a janela vai direto pro <body> (portal). Dentro da página ela ficava presa no container que rola
   // (ou num ancestral com transform) e abria fora da tela — o João clicava e "não aparecia nada".
-  if (typeof document === 'undefined') return null
-  return createPortal(
+  return (
+    <PortalJanela>
     <div className={o.modalFundo} onClick={fechar} role="dialog" aria-modal="true" aria-label={`Produtos de ${f.nome}`}>
       <div className={o.modal} onClick={e => e.stopPropagation()}>
         <div className={o.modalCab}>
           <div>
-            <div className={o.meta}>Produtos do site</div>
+            <div className={o.meta}>Produtos lidos</div>
             <h3 className={o.nome}>{f.nome}</h3>
           </div>
           <button type="button" className={`${o.btSec} ${o.btIcone}`} onClick={fechar} aria-label="Fechar">✕</button>
         </div>
         <p className={o.modalNota}>{ps?.some(p => p.fonte === 'pdf')
-          ? <>Do <b>catálogo de atacado</b> que o fornecedor mandou (preço por unidade) e do site dele. Pedido mínimo e condições você confirma com ele.</>
+          ? <>Do <b>catálogo de atacado</b> que o fornecedor mandou (preço de cada unidade, quando o catálogo informa) e do site dele. Pedido mínimo e condições você confirma com ele.</>
           : 'Lidos do site público do fornecedor. Preço de site pode ser de varejo; o preço de atacado e o pedido mínimo você confirma com ele.'}</p>
+        {(emPdf || emSite) && (
+          <p className={o.modalNota}>{[emPdf && `Catálogo lido em ${emPdf}`, emSite && `Site lido em ${emSite}`].filter(Boolean).join(' · ')}.
+            {ps?.some(p => p.antigo) && <> <b>Há preços antigos: confirme antes de comprar.</b></>}</p>
+        )}
+        {ps && total > ps.length && <p className={o.modalNota}>Mostrando {ps.length} de {total} produtos. Para ver todos, peça o catálogo ao fornecedor.</p>}
         {!ps && !erro && <div className={o.modalNota}>Carregando…</div>}
         {erro && <div className="ouro-erro">Não consegui carregar os produtos agora.</div>}
         {ps && (
@@ -151,6 +169,7 @@ function ModalProdutos({ f, fechar }: { f: Fornecedor; fechar: () => void }) {
                   : p.fonte === 'pdf' && <span className={o.prodSelo}>Catálogo{p.sku ? ` · cód. ${p.sku}` : ''}</span>}
                 <span className={o.prodTit}>{p.titulo}</span>
                 {p.preco != null && <b className={o.prodPreco}>{brl(p.preco)}{p.fonte === 'pdf' && <small> atacado</small>}</b>}
+                {p.preco != null && (p.precoIncerto || p.antigo) && <small className={o.prodData}>{p.precoIncerto ? 'unidade ou caixa? Confirme' : `preço de ${dataBr(p.em) || 'data não informada'}`}</small>}
               </>
               return p.url
                 ? <a key={i} className={o.prod} href={p.url} target="_blank" rel="noopener noreferrer" onClick={() => registrar(f.id, 'site')}>{miolo}</a>
@@ -164,8 +183,8 @@ function ModalProdutos({ f, fechar }: { f: Fornecedor; fechar: () => void }) {
           </div>
         )}
       </div>
-    </div>,
-    document.body
+    </div>
+    </PortalJanela>
   )
 }
 
@@ -178,6 +197,7 @@ export default function Fornecedores({ irPlanos }: { irPlanos?: () => void }) {
   const [soCpf, setSoCpf] = useState(false)
   const [soSite, setSoSite] = useState(false)
   const [vendo, setVendo] = useState<Fornecedor | null>(null)
+  const [achados, setAchados] = useState<{ termo: string; porId: Map<number, Achado>; falhou: boolean } | null>(null)
 
   useEffect(() => {
     let vivo = true
@@ -195,27 +215,39 @@ export default function Fornecedores({ irPlanos }: { irPlanos?: () => void }) {
     return [...c.entries()].sort((a, b) => b[1] - a[1])
   }, [lista])
   const ufs = useMemo(() => [...new Set(lista.flatMap(f => f.ufs))].sort(), [lista])
-  const filtrados = useMemo(() => {
-    const q = semAcento(busca.trim())
-    return lista.filter(f =>
-      (!tag || f.tags.includes(tag)) && (!uf || f.ufs.includes(uf)) && (!soCpf || f.vendeCpf) && (!soSite || !!f.site) &&
-      (!q || semAcento(`${f.nome} ${f.categoria || ''} ${f.tags.join(' ')} ${f.dica || ''}`).includes(q)))
-  }, [lista, busca, tag, uf, soCpf, soSite])
-
+  const termoAtual = busca.trim()
+  const daBusca = achados?.termo === termoAtual ? achados : null
+  const { filtrados, noCadastro } = useMemo(() => {
+    const palavras = semAcento(busca).split(/\s+/).filter(Boolean)
+    const porFiltro = lista.filter(f => (!tag || f.tags.includes(tag)) && (!uf || f.ufs.includes(uf)) && (!soCpf || f.vendeCpf) && (!soSite || !!f.site))
+    // 23/12: todas as palavras, em qualquer ordem (antes exigia a frase inteira)
+    const bate = (f: Fornecedor) => { const t = semAcento(`${f.nome} ${f.categoria || ''} ${f.tags.join(' ')} ${f.dica || ''}`); return palavras.every(p => t.includes(p)) }
+    const cadastro = porFiltro.filter(bate)
+    const porId = daBusca?.porId
+    if (!palavras.length || !porId?.size) return { filtrados: cadastro, noCadastro: cadastro.length }
+    // quem tem o produto primeiro, depois quem bate pelo cadastro
+    return { filtrados: [...porFiltro.filter(f => porId.has(f.id)), ...cadastro.filter(f => !porId.has(f.id))], noCadastro: cadastro.length }
+  }, [lista, busca, tag, uf, soCpf, soSite, daBusca])
   // 25/10: o que o aluno procura (termo ≥3 letras, categoria ou estado) vai pro painel admin — 1,5 s depois de parar de
   // digitar, com quantos fornecedores apareceram (0 = lacuna da lista). Só quem vê a lista completa conta.
+  // 23/12: a mesma chamada procura nos PRODUTOS lidos e devolve quem tem o item; o backend registra o maior dos dois números.
   useEffect(() => {
     if (!dados?.liberado) return
     const termo = busca.trim()
     if (termo.length < 3 && !tag && !uf) return
+    let vivo = true
     const t = setTimeout(() => {
       fetch('/api/fornecedores', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ tipo: 'busca', termo: termo.length >= 3 ? termo : '', tag, uf, resultados: filtrados.length }) }).catch(() => {})
+        body: JSON.stringify({ tipo: 'busca', termo: termo.length >= 3 ? termo : '', tag, uf, resultados: noCadastro }) })
+        .then(async r => { const j = await r.json().catch(() => null); if (!r.ok) throw new Error('falha'); return j })
+        .then(j => { if (vivo && termo.length >= 3) setAchados({ termo, porId: new Map((Array.isArray(j?.produtos) ? j.produtos as Achado[] : []).map(a => [a.fornecedorId, a])), falhou: !!j?.buscaFalhou }) })
+        .catch(() => { if (vivo && termo.length >= 3) setAchados({ termo, porId: new Map(), falhou: true }) })
     }, 1500)
-    return () => clearTimeout(t)
+    return () => { vivo = false; clearTimeout(t) }
   }, [busca, tag, uf, dados?.liberado])   // eslint-disable-line react-hooks/exhaustive-deps
 
   const travado = !!dados && !dados.liberado
+  const procurando = !travado && termoAtual.length >= 3 && !daBusca
   const sub = <>Importadoras e distribuidoras selecionadas pelo <strong>João Florio</strong>. Escolha pela categoria, toque em <strong>Pedir catálogo</strong> e a conversa abre no WhatsApp com a mensagem pronta.</>
 
   if (erro) return (
@@ -265,18 +297,20 @@ export default function Fornecedores({ irPlanos }: { irPlanos?: () => void }) {
               <button type="button" key={t} className={`${o.chip} ${tag === t ? o.chipOn : ''}`} onClick={() => setTag(tag === t ? null : t)}>{t}<small>{n}</small></button>
             ))}
           </div>
-          <div className={o.contagem}><b>{filtrados.length}</b> de {lista.length} fornecedores</div>
+          <div className={o.contagem}><b>{filtrados.length}</b> de {lista.length} fornecedores{procurando ? ' · procurando nos produtos…' : daBusca?.falhou ? ' · não consegui procurar nos produtos agora' : daBusca?.porId.size ? ` · ${daBusca.porId.size} com o produto na lista lida` : ''}</div>
         </div>
       )}
 
-      {dados && filtrados.length === 0 && !travado && (
+      {dados && filtrados.length === 0 && procurando && <VazioOuro icone={IcOuro.lupa} titulo="Procurando nos produtos dos fornecedores…" />}
+
+      {dados && filtrados.length === 0 && !travado && !procurando && (
         <VazioOuro icone={IcOuro.lupa} titulo="Nenhum fornecedor com esses filtros" texto="Tire um filtro ou busque por outra palavra."
           acao={<button className="ouro-botao" onClick={() => { setBusca(''); setTag(null); setUf(''); setSoCpf(false); setSoSite(false) }}>Limpar filtros</button>} />
       )}
 
       {dados && filtrados.length > 0 && (
         <div className={o.grade}>
-          {filtrados.map((f, i) => <Card key={f.id} f={f} travado={travado} i={i} verProdutos={x => { registrar(x.id, 'produtos'); setVendo(x) }} />)}
+          {filtrados.map((f, i) => <Card key={f.id} f={f} travado={travado} i={i} achado={daBusca?.porId.get(f.id)} verProdutos={x => { registrar(x.id, 'produtos'); setVendo(x) }} />)}
         </div>
       )}
 

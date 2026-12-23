@@ -78,8 +78,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     const u = await prisma.user.findUnique({ where: { id: user.id }, select: { metadata: true, createdAt: true } })
     if (u?.createdAt && u.createdAt.getTime() >= LIBERACAO_VISUAL_NOVO) jaNasceuNoNovo = true
     const meta = (u?.metadata ?? {}) as Record<string, any>
-    needsTerms = meta.terms?.version !== TERMS_VERSION
-    pedidosParceiro = listarParceiros(meta).filter(p => p.estado === 'pendente').map(({ id, nome, entraNoPainel }) => ({ id, nome, entraNoPainel }))
+    // 23/12: termos e pedido de parceiro são decisão do dono; quem entrou como parceiro receberia 403 e ficaria preso.
+    needsTerms = !user.parceiro && meta.terms?.version !== TERMS_VERSION
+    if (!user.parceiro) pedidosParceiro = listarParceiros(meta).filter(p => p.estado === 'pendente').map(({ id, nome, entraNoPainel }) => ({ id, nome, entraNoPainel }))
     if (meta.teste?.ate && Date.parse(meta.teste.ate) > Date.now()) teste = { ate: String(meta.teste.ate), creditos: Number(meta.teste.creditos) || 10, ...(meta.teste.origem ? { origem: String(meta.teste.origem) } : {}) }
   }
 

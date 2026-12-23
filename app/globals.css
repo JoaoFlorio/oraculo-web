@@ -571,7 +571,23 @@ body {
 }
 
 /* ── Entrada da aba: sobe e revela, em vez de aparecer seco ── */
-.ora-app .ora-tab-in{ animation:oraTabIn .42s cubic-bezier(.22,.61,.36,1) both; }
+/* 23/12: "backwards", NUNCA "both" — com "both" o transform do último quadro fica ligado pra sempre e prende toda
+   janela position:fixed da aba à PÁGINA (a análise do produto abria 1.140 px acima da tela). */
+.ora-app .ora-tab-in{ animation:oraTabIn .42s cubic-bezier(.22,.61,.36,1) backwards; }
+/* Celular (varredura 23/12): grades de coluna fixa que espremiam ou cortavam número. */
+.ora-so-mob{ display:none; }
+@supports (height:100dvh){ .ora-app{ height:100dvh !important; } }
+@media (max-width:920px){
+  .ora-so-desk{ display:none; } .ora-so-mob{ display:inline; }
+  .ora-app .ora-topbar{ padding:0 14px !important; }
+  .ora-cal{ right:auto !important; left:0; max-width:calc(100vw - 32px); }
+  /* o convite "Instale o app" não cobre a barra de escrever do NEO nem os botões do pedido de acesso */
+  html:has(.ora-app[data-aba="agente"]) .ora-appbar, html:has([aria-labelledby="pp-titulo"]) .ora-appbar{ display:none !important; }
+}
+@media (max-width:760px){
+  .ora-mlbr{ grid-template-columns:repeat(2,minmax(0,1fr)) !important; }
+  .ora-tres, .ora-duas{ grid-template-columns:minmax(0,1fr) !important; }
+}
 @keyframes oraTabIn{ from{ opacity:0; transform:translateY(12px);} to{ opacity:1; transform:none;} }
 
 /* ── Rolagem discreta, com o ouro da marca ── */

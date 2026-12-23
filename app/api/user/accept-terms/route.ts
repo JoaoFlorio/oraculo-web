@@ -11,6 +11,8 @@ import { ipReal } from '@/lib/testeProxy'
 export async function POST(req: NextRequest) {
   const user = await getSession()
   if (!user) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 })
+  // 23/12: o aceite é prova de contrato — parceiro não aceita no lugar do cliente.
+  if (user.parceiro) return NextResponse.json({ error: 'Só o dono da conta pode aceitar os termos.' }, { status: 403 })
 
   // 13/12 (varredura 3): IP = 1º hop PÚBLICO do X-Forwarded-For (ipReal, igual login/proxy/teste). O comentário de 23/09
   // pegava o ÚLTIMO hop, que a medição de 07/10 mostrou ser a borda compartilhada do Railway — igual para todo mundo.

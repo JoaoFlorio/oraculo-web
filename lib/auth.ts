@@ -1,6 +1,8 @@
 import { SignJWT, jwtVerify } from 'jose'
 import { cookies } from 'next/headers'
 import { prisma } from './db'
+import { randomUUID } from 'crypto'
+import { PREFIXO_SESSAO_PARCEIRO, TTL_PARCEIRO_MS, idSessaoParceiro, parceiroDaSessao, prefixoDoParceiro, sessaoParceiroValida } from './sessaoParceiro'
 
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
   throw new Error('JWT_SECRET ausente em produção — defina no Railway (oraculo-web).')
@@ -32,13 +34,48 @@ export async function createToken(userId: string, role?: string | null): Promise
 
   await prisma.$transaction(async (tx) => {
     await tx.session.create({ data: { userId, token, expiresAt } })
+    // 23/12: sessão de parceiro não conta nem é derrubada aqui — o limite é dos aparelhos do cliente.
+    const doCliente = { userId, NOT: { id: { startsWith: PREFIXO_SESSAO_PARCEIRO } } }
     const keep = await tx.session.findMany({
-      where: { userId }, orderBy: { createdAt: 'desc' }, take: MAX_SESSIONS, select: { id: true },
+      where: doCliente, orderBy: { createdAt: 'desc' }, take: MAX_SESSIONS, select: { id: true },
     })
-    await tx.session.deleteMany({ where: { userId, id: { notIn: keep.map(k => k.id) } } })
+    await tx.session.deleteMany({ where: { ...doCliente, id: { notIn: keep.map(k => k.id) } } })
   })
 
   return token
+}
+
+/** 23/12: sessão que o PARCEIRO abre na conta do cliente: marcada, 12 h, sem renovação e fora da conta de aparelhos. */
+export async function createPartnerToken(userId: string, parceiro: string): Promise<string> {
+  const agora = new Date()
+  const expiresAt = new Date(agora.getTime() + TTL_PARCEIRO_MS)
+  const token = await new SignJWT({ userId })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setJti(randomUUID())
+    .setExpirationTime(expiresAt)
+    .sign(SECRET)
+  await prisma.session.create({ data: { id: idSessaoParceiro(parceiro, randomUUID()), userId, token, expiresAt, createdAt: agora } })
+  // Faxina das que já venceram (se falhar, tanto faz: vencida não entra).
+  await prisma.session.deleteMany({ where: { userId, id: { startsWith: PREFIXO_SESSAO_PARCEIRO }, expiresAt: { lt: agora } } }).catch(() => {})
+  return token
+}
+
+/** 23/12: derruba na hora as sessões abertas pelo parceiro nesta conta. */
+export async function encerrarSessoesParceiro(userId: string, parceiro: string): Promise<number> {
+  const r = await prisma.session.deleteMany({ where: { userId, id: { startsWith: prefixoDoParceiro(parceiro) } } })
+  return r.count
+}
+
+/** Sessão de parceiro reconfere o consentimento a cada pedido (o cliente não paga por isto: só roda se a sessão tem a
+ *  marca). Erro de banco = não entra. Devolve quem é o parceiro, null = sessão do cliente, false = barrada. */
+async function conferirParceiro(session: { id: string; userId: string; createdAt: Date }): Promise<string | null | false> {
+  const parceiro = parceiroDaSessao(session.id)
+  if (!parceiro) return null
+  try {
+    const u = await prisma.user.findUnique({ where: { id: session.userId }, select: { metadata: true, role: true } })
+    if (u?.role !== 'client') return false
+    return sessaoParceiroValida(u.metadata as Record<string, unknown> | null, parceiro, session.createdAt) ? parceiro : false
+  } catch { return false }
 }
 
 export async function verifyToken(token: string) {
@@ -84,12 +121,15 @@ export async function getSession() {
   // Verifica se sessão ainda está registrada no banco (anti-compartilhamento)
   const session = await prisma.session.findUnique({ where: { token } })
   if (!session || session.expiresAt < new Date()) return null
+  const parceiro = await conferirParceiro(session)
+  if (parceiro === false) return null
 
   const user = await prisma.user.findUnique({
     where: { id: payload.userId },
     select: { id: true, name: true, email: true, plan: true, active: true, expiresAt: true, role: true, phone: true },
   })
-  return user && !accessDenied(user) ? user : null
+  // `parceiro`: quem abriu a sessão (null = o próprio cliente). Rotas sensíveis recusam quando vem preenchido.
+  return user && !accessDenied(user) ? { ...user, parceiro } : null
 }
 
 /* Como getSession, MAS deixa o VENCIDO entrar (marcado `expired: true`) pra ver a
@@ -106,11 +146,14 @@ export async function getSessionOrExpired(): Promise<{ user: Awaited<ReturnType<
   if (!payload) return { user: null, expired: false }
   const session = await prisma.session.findUnique({ where: { token } })
   if (!session || session.expiresAt < new Date()) return { user: null, expired: false }
-  const user = await prisma.user.findUnique({
+  const parceiro = await conferirParceiro(session)
+  if (parceiro === false) return { user: null, expired: false }
+  const conta = await prisma.user.findUnique({
     where: { id: payload.userId },
     select: { id: true, name: true, email: true, plan: true, active: true, expiresAt: true, role: true, phone: true },
   })
-  if (!user) return { user: null, expired: false }
+  if (!conta) return { user: null, expired: false }
+  const user = { ...conta, parceiro }
   const deny = accessDenied(user)
   if (!deny) return { user, expired: false }
   // 01/10 (João: "o cara coloca e-mail e senha, entra, e está tudo travado com a tela de planos"): vencido,

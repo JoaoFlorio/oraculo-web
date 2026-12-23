@@ -13,6 +13,13 @@
 .custoIc svg { width: 100%; height: 100%; }
 .cobrado { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; color: var(--ou-verde); font-weight: 600; }
 
+.aviso {
+  padding: 13px 16px; border-radius: 14px; font-size: 13.5px; line-height: 1.55; color: var(--ou-t2);
+  background: rgba(255, 200, 61, .06); border: 1px solid rgba(255, 200, 61, .26);
+}
+.datas { font-size: 13px; line-height: 1.55; color: var(--ou-t2); }
+.datas b { color: var(--ou-t1); font-weight: 600; }
+
 .erro {
   padding: 14px 16px; border-radius: 14px; font-size: 13.5px; line-height: 1.5; color: var(--ou-verm2);
   background: rgba(255, 122, 110, .08); border: 1px solid rgba(255, 122, 110, .3);
@@ -158,6 +165,16 @@ a.card:hover { border-color: rgba(255, 200, 61, .45); transform: translateY(-2px
   line-height: 1.05; letter-spacing: -.02em; color: var(--ou-t1); font-variant-numeric: tabular-nums;
 }
 .numSub { margin-top: 3px; font-size: 11.5px; color: var(--ou-t3); font-variant-numeric: tabular-nums; }
+
+.numLargo { grid-column: 1 / -1; }
+
+/* 23/12: motivos e avisos por inteiro, sem cortar */
+.alertas {
+  margin: 0; padding: 12px 14px 12px 30px; border-radius: 14px; font-size: 12.5px; line-height: 1.5; color: var(--ou-t2);
+  border: 1px solid rgba(255, 200, 61, .26); background: rgba(255, 200, 61, .06); overflow-wrap: anywhere;
+}
+.alertas li + li { margin-top: 5px; }
+.alertas li::marker { color: var(--ou-ouro); }
 
 .nota { font-size: 12px; line-height: 1.5; color: var(--ou-t3b); padding-top: 12px; border-top: 1px solid var(--ou-linha); }
 .rodape {

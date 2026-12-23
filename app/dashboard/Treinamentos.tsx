@@ -222,7 +222,7 @@ export default function Treinamentos({ email }: { email: string }) {
               <li><Check/><span><b>O galpão do João sem mensalidade</b>: você paga só a preparação de cada mercadoria.</span></li>
             </ul>
             <div className="tr-preco"><b>R$ 47</b><span>pagamento único · cartão ou PIX · garantia de 7 dias</span></div>
-            <a className="tr-cta" href={CHECKOUT} target="_blank" rel="noreferrer">Quero a Rota 10K</a>
+            <a className="tr-cta" href={`${CHECKOUT}&email=${encodeURIComponent(email)}`} target="_blank" rel="noreferrer">Quero a Rota 10K</a>
             <p className="tr-dica">Compre com o mesmo e-mail do Oráculo (<b>{email}</b>) e esta aba libera o acesso sozinha. R$ 10 mil é faturamento, não lucro garantido.</p>
             <div className="tr-links">
               <button className="tr-link" onClick={verificar} disabled={verificando}>{verificando ? 'Conferindo…' : 'Já comprei — verificar'}</button>

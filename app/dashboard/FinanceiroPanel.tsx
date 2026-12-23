@@ -5,6 +5,9 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip as RTooltip,
   ResponsiveContainer, LabelList,
 } from 'recharts'
+import { lerPreferencia, salvarPreferencia, textoNaoSalvou, type MotivoFalha } from '@/lib/preferencias'
+import { custosParaSalvar, lerFinanceiroSalvo, type FinanceiroSalvo } from '@/lib/custosPlanilha'
+import { AvisoErro } from '@/lib/AvisoSalvo'
 
 /* ── Tokens ───────────────────────────────────────────────────────────────── */
 const C = {
@@ -306,37 +309,15 @@ function HowTo(){
 // Chave no metadata do usuário (banco) e no localStorage (fallback offline)
 const META_KEY = 'financeiro_v1'
 
-type SavedMeta = {
-  costs:  Record<string,{unitCost:number;extraPerUnit:number}>
-  expenses: Expense[]
-  cfg: DRECfg
-}
+// 23/12: a regra de mesclar (nunca apagar o que já estava guardado) fica em lib/custosPlanilha.ts, com teste.
+type SavedMeta = FinanceiroSalvo
 
-function costsMap(products:ProductCost[]): Record<string,{unitCost:number;extraPerUnit:number}> {
-  const map:Record<string,{unitCost:number;extraPerUnit:number}>={}
-  products.forEach(p=>{ if(p.name) map[p.name.trim().toLowerCase()]={unitCost:p.unitCost,extraPerUnit:p.extraPerUnit} })
-  return map
-}
-
-// localStorage como cache local rápido (fallback se API falhar)
+// localStorage: só para quem ainda não tem nada na conta
 const LS_KEY = 'oraculo_fin_meta_v1'
-function lsLoad(): SavedMeta|null {
+function lsLoad(): unknown {
   try{ return JSON.parse(localStorage.getItem(LS_KEY)||'null') }catch{ return null }
 }
 function lsSave(m:SavedMeta){ try{ localStorage.setItem(LS_KEY,JSON.stringify(m)) }catch{} }
-
-// API do banco — sem await bloqueante nos effects
-async function apiLoad(): Promise<SavedMeta|null> {
-  try{
-    const r=await fetch(`/api/user/metadata?key=${META_KEY}`)
-    if(!r.ok)return null
-    const {value}=await r.json()
-    return value as SavedMeta|null
-  }catch{ return null }
-}
-async function apiSave(m:SavedMeta): Promise<void> {
-  try{ await fetch('/api/user/metadata',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:META_KEY,value:m})}) }catch{}
-}
 
 /* ═══════════════════════════════════════════════════════════════════════════
    MAIN COMPONENT
@@ -351,44 +332,50 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
   const [cfg,        setCfg]        = useState<DRECfg>({amazonFee:15,fbaFee:12})
   const [products,   setProducts]   = useState<ProductCost[]>([])
   const [expenses,   setExpenses]   = useState<Expense[]>([])
-  const [savedCount,   setSavedCount]   = useState(0)
+  const [gravacao,   setGravacao]   = useState<'nada'|'salvando'|'salvo'|MotivoFalha>('nada')
+  const [carga,      setCarga]      = useState<'lendo'|'ok'|MotivoFalha>('lendo')
   const [restoredMsg,  setRestoredMsg]  = useState('')
   const saveTimer = useRef<ReturnType<typeof setTimeout>|null>(null)
 
-  /* ── Load from DB (ou localStorage como fallback) ao montar ───────────── */
+  const guardado = useRef<SavedMeta>({costs:{},expenses:[],cfg:null})   // o que está na conta agora
+  const mexeu    = useRef(false)   // só grava depois que a pessoa edita algo
+  const mexeuCfg = useRef(false)
+  const envio    = useRef<Promise<void>>(Promise.resolve())
+
+  /* ── Lê o que está salvo. Falhou → avisa e não grava nada por cima (23/12) ── */
+  const carregarSalvo = useCallback(async()=>{
+    setCarga('lendo')
+    const r = await lerPreferencia(META_KEY)
+    if(!r.ok){ setCarga(r.motivo); return }
+    const meta = lerFinanceiroSalvo(r.valor ?? lsLoad())
+    guardado.current = meta
+    if(meta.cfg && !mexeuCfg.current) setCfg(prev=>({...prev,...meta.cfg}))
+    // Despesa digitada enquanto carregava entra no fim; as guardadas ficam.
+    setExpenses(cur=>[...meta.expenses,...cur.filter(e=>!meta.expenses.some(x=>x.id===e.id))])
+    setProducts(ps=>ps.map(p=>{ const c=meta.costs[p.name.trim().toLowerCase()]; return c&&!p.unitCost&&!p.extraPerUnit?{...p,...c}:p }))
+    setCarga('ok')
+  },[])
+  useEffect(()=>{ setMounted(true); void carregarSalvo() },[carregarSalvo])
+
+  /* ── Grava 1,5 s depois da última edição, uma gravação por vez ─────────── */
+  const gravar = useCallback((p:ProductCost[], e:Expense[], c:DRECfg)=>{
+    envio.current = envio.current.then(async()=>{
+      const meta:SavedMeta = {costs:custosParaSalvar(guardado.current.costs,p),expenses:e,cfg:c}
+      setGravacao('salvando')
+      const r = await salvarPreferencia(META_KEY,meta)
+      if(r.ok){ guardado.current=meta; lsSave(meta); setGravacao('salvo') } else setGravacao(r.motivo)
+    })
+  },[])
   useEffect(()=>{
-    setMounted(true)
-    ;(async()=>{
-      // Tenta banco primeiro; fallback localStorage
-      let meta = await apiLoad()
-      if(!meta) meta = lsLoad()
-      if(!meta) return
-      if(meta.cfg) setCfg(prev=>({...prev,...meta.cfg}))
-      if(meta.expenses?.length) setExpenses(meta.expenses)
-      // Guarda os custos de produtos para usar quando ads carregar
-      if(meta.costs && Object.keys(meta.costs).length)
-        (window as any).__oraculo_saved_costs = meta.costs
-    })()
-  },[])
-
-  /* ── Debounced save (banco + localStorage) sempre que dados mudarem ─────── */
-  const persistAll = useCallback((p:ProductCost[], e:Expense[], c:DRECfg)=>{
+    if(!mexeu.current||carga!=='ok') return
     if(saveTimer.current) clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(()=>{
-      const meta:SavedMeta={costs:costsMap(p),expenses:e,cfg:c}
-      lsSave(meta)
-      apiSave(meta)
-      setSavedCount(x=>x+1)
-    }, 1500)  // salva 1.5s após parar de digitar
-  },[])
-
-  useEffect(()=>{ if(mounted) persistAll(products,expenses,cfg) },[products,expenses,cfg,mounted])
+    saveTimer.current = setTimeout(()=>gravar(products,expenses,cfg),1500)
+  },[products,expenses,cfg,carga,gravar])
 
   /* ── Auto-populate products das campanhas quando ads carrega ───────────── */
   useEffect(()=>{
-    if(!adsData||products.length>0)return
-    const saved:Record<string,{unitCost:number;extraPerUnit:number}> =
-      (window as any).__oraculo_saved_costs ?? {}
+    if(!adsData||products.length>0||carga==='lendo')return
+    const saved = guardado.current.costs
     const fromCampaigns = adsData.campaigns
       .filter(c=>c.spend>0||c.orders>0)
       .map(c=>{
@@ -401,12 +388,11 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
       setProducts(fromCampaigns)
       const restored=fromCampaigns.filter(p=>p.unitCost>0).length
       if(restored>0){
-        setSavedCount(restored+1)
         setRestoredMsg(`✅ ${restored} produto${restored>1?'s':''} com custo restaurado${restored>1?'s':''} do seu histórico`)
         setTimeout(()=>setRestoredMsg(''),6000)
       }
     }
-  },[adsData])
+  },[adsData,carga])
 
   const hasData = salesData||adsData
 
@@ -464,14 +450,12 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
   const compMax = Math.max(receita,lastM,lastY)||1
 
   /* ── Product helpers ───────────────────────────────────────────────────── */
-  const updateProduct=(id:string,field:keyof ProductCost,val:any)=>
-    setProducts(ps=>ps.map(p=>p.id===id?{...p,[field]:val}:p))
+  const updateProduct=(id:string,field:keyof ProductCost,val:any)=>{ mexeu.current=true; setProducts(ps=>ps.map(p=>p.id===id?{...p,[field]:val}:p)) }
   const removeProduct=(id:string)=>setProducts(ps=>ps.filter(p=>p.id!==id))
   const addProduct=()=>setProducts(ps=>[...ps,{id:uid(),name:'Novo produto',units:0,unitCost:0,extraPerUnit:0}])
 
-  const updateExpense=(id:string,field:keyof Expense,val:any)=>
-    setExpenses(es=>es.map(e=>e.id===id?{...e,[field]:val}:e))
-  const removeExpense=(id:string)=>setExpenses(es=>es.filter(e=>e.id!==id))
+  const updateExpense=(id:string,field:keyof Expense,val:any)=>{ mexeu.current=true; setExpenses(es=>es.map(e=>e.id===id?{...e,[field]:val}:e)) }
+  const removeExpense=(id:string)=>{ mexeu.current=true; setExpenses(es=>es.filter(e=>e.id!==id)) }
   const addExpense=()=>setExpenses(es=>[...es,{id:uid(),label:'',value:0}])
 
   /* ── styles helpers ────────────────────────────────────────────────────── */
@@ -499,7 +483,7 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
           <p style={{fontSize:12,color:C.t3}}>Carregue seus relatórios Amazon e veja seu DRE em segundos</p>
         </div>
         <div style={{display:'flex',gap:8}}>
-          {hasData&&<button onClick={()=>{setSalesData(null);setAdsData(null);setProducts([]);setExpenses([])}}
+          {hasData&&<button onClick={()=>{setSalesData(null);setAdsData(null);setProducts([])}}
             style={{background:'transparent',border:`1px solid ${C.line}`,color:C.t3,fontSize:11,padding:'8px 14px',borderRadius:8,cursor:'pointer',fontFamily:'inherit'}}>
             ↩ Novo período
           </button>}
@@ -512,10 +496,21 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
 
       {showHowTo&&<HowTo/>}
 
+      {carga!=='lendo'&&carga!=='ok'&&(
+        <AvisoErro acao={carga==='sessao'?'Entrar de novo':undefined} href={carga==='sessao'?'/login':undefined} onAcao={()=>void carregarSalvo()}>
+          <b>{carga==='sessao'?'Sua sessão terminou.':'Não consegui carregar seus custos e despesas.'}</b> Nada foi apagado. O que você digitar agora só será salvo depois de carregar.
+        </AvisoErro>
+      )}
+      {(gravacao==='falha'||gravacao==='limite'||gravacao==='sessao')&&(
+        <AvisoErro acao={gravacao==='sessao'?'Entrar de novo':undefined} href={gravacao==='sessao'?'/login':undefined} onAcao={()=>gravar(products,expenses,cfg)}>
+          <b>{textoNaoSalvou(gravacao)}</b>
+        </AvisoErro>
+      )}
+
       {/* ── Upload area ─────────────────────────────────────────────────── */}
       {!hasData&&(
         <div>
-          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:14,marginBottom:20}}>
+          <div className="ora-duas" style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:14,marginBottom:20}}>
             <UploadZone label="Painel de Vendas" icon="📊"
               hint="Relatórios → Painel de Vendas → Baixar CSV"
               loaded={!!salesData} onFile={t=>setSalesData(parseSales(t))}/>
@@ -526,14 +521,14 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
           <div style={{textAlign:'center' as const,padding:'24px',background:C.card,borderRadius:14,border:`1px solid ${C.line}`}}>
             <div style={{fontSize:28,marginBottom:8}}>📂</div>
             <div style={{fontSize:13,color:C.t3}}>Carregue ao menos 1 relatório para ver seu painel financeiro</div>
-            <div style={{fontSize:11,color:C.t3,marginTop:4}}>Todos os dados ficam só no seu navegador — nenhum dado é enviado a servidores</div>
+            <div style={{fontSize:11,color:C.t3,marginTop:4}}>Os arquivos não são enviados. Seus custos e despesas ficam salvos na sua conta.</div>
           </div>
         </div>
       )}
 
       {/* ── Upload (mini, após dados carregados) ────────────────────────── */}
       {hasData&&(
-        <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginBottom:20}}>
+        <div className="ora-duas" style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginBottom:20}}>
           <UploadZone label="Painel de Vendas" icon="📊"
             hint="Clique para trocar o arquivo"
             loaded={!!salesData} onFile={t=>setSalesData(parseSales(t))}/>
@@ -588,9 +583,9 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
                   💡 Preencha os custos
                 </span>
               )}
-              {savedCount>1&&(
+              {(gravacao==='salvo'||gravacao==='salvando')&&(
                 <span style={{fontSize:10,color:C.t3,padding:'4px 10px',background:'rgba(255,255,255,0.03)',borderRadius:20}}>
-                  💾 Salvo automaticamente
+                  {gravacao==='salvando'?'Salvando…':'💾 Salvo'}
                 </span>
               )}
               <span style={{color:C.t3,fontSize:14,transition:'transform .2s',transform:costOpen?'rotate(180deg)':'none'}}>▾</span>
@@ -605,14 +600,14 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
                 <div style={{display:'flex',alignItems:'center',gap:6,fontSize:11}}>
                   <span style={{color:C.t3}}>Comissão:</span>
                   <input type="number" min={0} max={30} step={0.5} value={cfg.amazonFee}
-                    onChange={e=>setCfg(p=>({...p,amazonFee:parseFloat(e.target.value)||0}))}
+                    onChange={e=>{mexeu.current=mexeuCfg.current=true;setCfg(p=>({...p,amazonFee:parseFloat(e.target.value)||0}))}}
                     style={{...inputStyle(46)}}/>
                   <span style={{color:C.t3}}>%</span>
                 </div>
                 <div style={{display:'flex',alignItems:'center',gap:6,fontSize:11}}>
                   <span style={{color:C.t3}}>FBA:</span>
                   <input type="number" min={0} max={30} step={0.5} value={cfg.fbaFee}
-                    onChange={e=>setCfg(p=>({...p,fbaFee:parseFloat(e.target.value)||0}))}
+                    onChange={e=>{mexeu.current=mexeuCfg.current=true;setCfg(p=>({...p,fbaFee:parseFloat(e.target.value)||0}))}}
                     style={{...inputStyle(46)}}/>
                   <span style={{color:C.t3}}>%</span>
                 </div>
@@ -810,7 +805,7 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
         </div>
 
         {/* KPI Cards — 3 linhas x 4 colunas */}
-        <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12,marginBottom:12}}>
+        <div className="ora-kpis4" style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12,marginBottom:12}}>
           <KPICard icon="💰" label="Faturamento" value={salesData?`R$ ${fmtK(receita)}`:'—'}
             sub={salesData?.period??'Carregue o relatório de vendas'} color={C.gold}
             tip="Total de vendas no período antes de qualquer desconto ou taxa. Topo do DRE."/>
@@ -828,7 +823,7 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
             tip="Lucro Bruto ÷ Faturamento. Acima de 30% é excelente para Amazon FBA."/>
         </div>
 
-        <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12,marginBottom:12}}>
+        <div className="ora-kpis4" style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12,marginBottom:12}}>
           <KPICard icon="🛒" label="Nº de Vendas" value={salesData?String(salesData.orders):'—'}
             sub={salesData?`${salesData.period}`:'—'} color={C.pur}
             tip="Total de pedidos confirmados no período."/>
@@ -844,7 +839,7 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
             tip="ROI = (Lucro Bruto ÷ CMV) × 100. Para cada R$100 investido em mercadoria, quanto você lucrou. Acima de 100% é excelente."/>
         </div>
 
-        <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12,marginBottom:24}}>
+        <div className="ora-kpis4" style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12,marginBottom:24}}>
           <KPICard icon="📢" label="Valor em Ads" value={adsData?`R$ ${fmtR(ads)}`:'—'}
             sub={adsData?`${adsData.campaigns.filter(c=>c.status.toUpperCase()==='ENABLED').length} campanhas ativas`:'Carregue o relatório de ads'}
             color={C.a}
@@ -886,7 +881,7 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
         )}
 
         {/* ── Charts row ───────────────────────────────────────────────── */}
-        <div style={{display:'grid',gridTemplateColumns:salesData&&adsData?'2fr 1fr':'1fr',gap:16,marginBottom:20}}>
+        <div className="ora-duas" style={{display:'grid',gridTemplateColumns:salesData&&adsData?'2fr 1fr':'1fr',gap:16,marginBottom:20}}>
 
           {salesData&&dailyChart.length>0&&mounted&&(
             <div style={{background:C.card,border:`1px solid ${C.line}`,borderRadius:16,padding:'20px 24px'}}>
@@ -1015,7 +1010,7 @@ export default function FinanceiroPanel({promoActive=false,promoType=null}:{prom
               <div style={{fontSize:12,color:C.t4}}>ACoS ideal: abaixo de 5% (aceitável até 10%) · ROAS ideal: acima de 10x</div>
             </div>
             <div style={{padding:'16px 24px'}}>
-              <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:10,marginBottom:20}}>
+              <div className="ora-kpis4" style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:10,marginBottom:20}}>
                 {[
                   {l:'Total Investido',v:`R$ ${fmtR(adsData.totalSpend)}`,c:C.a},
                   {l:'Vendas via Ads',v:`R$ ${fmtR(adsData.totalSales)}`,c:C.g},

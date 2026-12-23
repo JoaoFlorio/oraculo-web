@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useVisualNovo } from '../ouro/useVisualNovo'
 import o from './NeoChat.ouro.module.css'
+import { PortalJanela, useJanela } from '../Janela'
 
 // CARTEIRA DE CRÉDITOS DO NEO — saldo no topo da aba + recarga por PIX.
 //
@@ -167,6 +168,7 @@ function ModalRecarga({ status, onFechar, onCreditou }: {
   const [pago, setPago] = useState(false)
   const [copiado, setCopiado] = useState(false)
   const saldoInicial = useRef(status.saldo)
+  useJanela(onFechar)
 
   // O valor livre, quando digitado, vence a seleção dos botões.
   const custoNum = custom ? Math.round(parseFloat(custom.replace(',', '.')) * 100) / 100 : NaN
@@ -223,8 +225,11 @@ function ModalRecarga({ status, onFechar, onCreditou }: {
   }
 
   return (
-    <div className="rcOverlay" onClick={onFechar}>
+    // 23/12: fora do cabeçalho do NEO — ele tem backdrop-filter, que prendia a janela dentro dele (abria cortada em cima)
+    <PortalJanela>
+    <div className="rcOverlay" onClick={onFechar} role="dialog" aria-modal="true" aria-label="Recarregar créditos">
       <div className="rcCard" onClick={e => e.stopPropagation()}>
+        <button type="button" className="rcFechar" onClick={onFechar} aria-label="Fechar">✕</button>
         {pago ? (
           <div className="rcDone">
             <div className="rcCheck">✓</div>
@@ -328,7 +333,7 @@ function ModalRecarga({ status, onFechar, onCreditou }: {
         .rcOverlay{ position:fixed; inset:0; background:rgba(4,3,8,.78); backdrop-filter:blur(3px);
           z-index:1300; display:flex; align-items:center; justify-content:center; padding:16px;
           animation:rcFade .2s ease; }
-        .rcCard{ position:relative; width:100%; max-width:460px; max-height:92vh; overflow-y:auto;
+        .rcCard{ position:relative; width:100%; max-width:460px; max-height:92vh; max-height:92dvh; overflow-y:auto;
           color:#f5efdf; padding:26px; border-radius:20px;
           background:radial-gradient(120% 100% at 50% 0, rgba(240,180,41,.09), rgba(13,13,18,.98) 55%), #0b0b10;
           border:1px solid rgba(240,180,41,.22); box-shadow:0 30px 80px rgba(0,0,0,.6);
@@ -336,7 +341,10 @@ function ModalRecarga({ status, onFechar, onCreditou }: {
         @keyframes rcFade{ from{ opacity:0 } }
         @keyframes rcUp{ from{ opacity:0; transform:translateY(14px) scale(.98) } }
 
-        .rcHead{ margin-bottom:4px; }
+        .rcFechar{ position:absolute; top:12px; right:12px; width:40px; height:40px; border-radius:50%; cursor:pointer;
+          background:transparent; border:1px solid rgba(240,180,41,.22); color:rgba(245,239,223,.7); font-size:14px; }
+        .rcFechar:hover{ color:#fff; border-color:rgba(240,180,41,.55); }
+        .rcHead{ margin-bottom:4px; padding-right:48px; }
         .rcEyebrow{ font-family:'IBM Plex Mono', monospace; font-size:10px; letter-spacing:.28em;
           text-transform:uppercase; color:${OURO}; opacity:.85; }
         .rcCard h3{ margin:6px 0 0; font-size:22px; font-weight:700; letter-spacing:-.01em; color:#fff; }
@@ -417,5 +425,6 @@ function ModalRecarga({ status, onFechar, onCreditou }: {
         }
       `}</style>
     </div>
+    </PortalJanela>
   )
 }

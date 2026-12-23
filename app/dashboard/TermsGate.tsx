@@ -31,8 +31,8 @@ export default function TermsGate() {
 
   const linkSt: React.CSSProperties = { color: GOLD, textDecoration: 'underline', textUnderlineOffset: 3 }
   return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 99999, background: 'rgba(4,4,10,0.90)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-      <div style={{ maxWidth: 540, width: '100%', background: '#0E0E18', border: '1px solid rgba(240,180,41,0.32)', borderRadius: 16, padding: '30px 32px', fontFamily: "'Inter', -apple-system, sans-serif", boxShadow: '0 24px 80px rgba(0,0,0,0.6)' }}>
+    <div style={{ position: 'fixed', inset: 0, zIndex: 99999, background: 'rgba(4,4,10,0.90)', backdropFilter: 'blur(6px)', display: 'flex', overflowY: 'auto', padding: 20 }}>
+      <div style={{ margin: 'auto', maxWidth: 540, width: '100%', background: '#0E0E18', border: '1px solid rgba(240,180,41,0.32)', borderRadius: 16, padding: '30px 32px', fontFamily: "'Inter', -apple-system, sans-serif", boxShadow: '0 24px 80px rgba(0,0,0,0.6)' }}>
         <div style={{ fontSize: 11, letterSpacing: '0.14em', color: '#64748B', fontWeight: 700, marginBottom: 6 }}>ANTES DE CONTINUAR</div>
         <h2 style={{ fontSize: 21, fontWeight: 800, color: '#F1F5F9', marginBottom: 12 }}>Termos de Uso e Privacidade</h2>
         <p style={{ fontSize: 13.5, color: '#94A3B8', lineHeight: 1.7, marginBottom: 10 }}>

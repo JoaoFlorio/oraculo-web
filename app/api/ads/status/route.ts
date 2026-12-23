@@ -7,12 +7,12 @@ const BACKEND = process.env.BACKEND_URL || 'https://oraculo-backend-production.u
 
 export async function GET() {
   const user = await getSession()
-  if (!user) return NextResponse.json({ connected: false }, { status: 401 })
+  if (!user) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 })   // 23/12: erro não é "desconectado"
   if (await demoConfigFor(user)) return NextResponse.json({ connected: true, demo: true })
   try {
     const res = await fetch(`${BACKEND}/api/ads/status?email=${encodeURIComponent(user.email)}`, { cache: 'no-store', headers: { 'x-internal-key': process.env.INTERNAL_KEY || '' } })
     return NextResponse.json(await res.json(), { status: res.status })
   } catch {
-    return NextResponse.json({ connected: false }, { status: 500 })
+    return NextResponse.json({ error: 'Não consegui consultar o Ads agora' }, { status: 502 })
   }
 }

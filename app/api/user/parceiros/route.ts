@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 export const dynamic = 'force-dynamic'
-import { getSessionOrExpired } from '@/lib/auth'
+import { encerrarSessoesParceiro, getSessionOrExpired } from '@/lib/auth'
 import { prisma } from '@/lib/db'
 import { ipReal } from '@/lib/testeProxy'
 import { chavesParceiro, ehParceiro, listarParceiros, registroDecisao, PARCEIROS, type Decisao } from '@/lib/parceiros'
@@ -21,6 +21,8 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   const { user } = await getSessionOrExpired()
   if (!user) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 })
+  // 23/12: o parceiro, de dentro da conta do cliente, não decide sobre o próprio acesso (nem sobre o de outro).
+  if (user.parceiro) return NextResponse.json({ error: 'Só o dono da conta pode autorizar ou revogar parceiros.' }, { status: 403 })
   const body = await req.json().catch(() => null) as { parceiro?: unknown; acao?: unknown } | null
   const acao = String(body?.acao ?? '')
   const ip = ipReal(req)
@@ -61,6 +63,9 @@ export async function POST(req: NextRequest) {
         WHERE id = ${user.id}
           AND ((metadata ->> ${k.flag}::text) = 'true' OR (metadata -> ${k.pedido}::text) IS NOT NULL)
       `
+      // 23/12: derruba na hora quem está dentro. Se este DELETE falhar, a sessão já não entra: o getSession reconfere
+      // o consentimento que acabou de ser desligado acima.
+      await encerrarSessoesParceiro(user.id, id).catch(e => console.error('[parceiros] encerrar sessões:', (e as Error)?.message))
     }
     return NextResponse.json({ ok: true, revogados })
   }
